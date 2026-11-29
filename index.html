@@ -101,6 +101,7 @@
     <span class="k">SHIFT</span> &mdash; drift (build score)<br>
     <span class="k">SPACE</span> &mdash; shoot bullets (explode rival)<br>
     <span class="k">CYAN PADS</span> &mdash; speed boost<br>
+    <span class="k">CYAN RING</span> &mdash; drive through it to swap between the day and night circuits (miss it and you stay on the same one)<br>
     <span class="k">\</span> &mdash; burst boost +20% for 2s (3s cooldown)<br>
     <span class="k">A / Z</span> &mdash; steering sensitivity up / down<br>
     <span class="k">W</span> &mdash; cycle weather<br>
@@ -1465,12 +1466,10 @@ scene.add(sun);
 scene.fog = null;
 
 // headlight for player (spot)
-const headLight = new THREE.SpotLight(0xffffcc, 0, 120, Math.PI/4, 0.4);
-headLight.position.set(0,1.5,0);
-playerRoot.add(headLight);
+const headLight = new THREE.SpotLight(0xffffcc, 0, 120, Math.PI/4, 0.4);   // day world: permanently off (kept so the light count never changes)
 headLight.target = new THREE.Object3D();
-headLight.target.position.set(0,0,5);
-playerRoot.add(headLight.target);
+scene.add(headLight);
+scene.add(headLight.target);
 
 // street lamp lights (point) created lazily based on night
 
@@ -1479,6 +1478,7 @@ let weather = 0; // 0 clear, 1 rain, 2 fog, 3 snow
 
 const curSky = new THREE.Color(0x87ceeb);
 let tunnelDark = 0;
+let inNight = false;   // true while driving the wormhole night circuit
 function applyEnvironment() {
   // always daytime
   const sky = curSky;
@@ -1496,7 +1496,7 @@ function applyEnvironment() {
   ambient.color.setHex(0xffffff);
   sun.intensity = 1.0 - 0.6*tunnelDark;
   sun.position.set(80, 100, 0);
-  // headlights off in daylight
+  // headlights off in daylight (on for the night circuit)
   headLight.intensity = 0.0;
   // road markings
   if (roadMat) roadMat.emissiveIntensity = 0.15;
@@ -1747,7 +1747,7 @@ function spawnExplosion(pos){
   const m = new THREE.Mesh(explosionGeo, mat);
   m.position.copy(pos);
   m.scale.setScalar(0.5);
-  scene.add(m);
+  (inNight ? nightScene : scene).add(m);
   explosions.push({ mesh:m, life:0.45, max:0.45 });
   for (let k=0;k<20;k++){
     const i = smokeCursor++ % SMOKE_MAX;
@@ -1770,7 +1770,22 @@ function updateBullets(dt){
     if (b.life <= 0){ b.active=false; b.mesh.visible=false; continue; }
     const prev = b.mesh.position.clone();
     b.mesh.position.addScaledVector(b.vel, dt);
-    for (const a of aiCars){
+    if (inNight){
+      for (const r of reindeer){
+        if (!r.alive) continue;
+        const c = r.mesh.position;
+        const hitPos = new THREE.Vector3(c.x, c.y + 1.8, c.z);
+        if (segDist(hitPos, prev, b.mesh.position) < 2.6){
+          b.active=false; b.mesh.visible=false;
+          r.alive = false; r.respawn = REINDEER_RESPAWN; r.mesh.visible = false;
+          spawnExplosion(hitPos);
+          explodeSound();
+          break;
+        }
+      }
+      if (!b.active) continue;
+    }
+    for (const a of (inNight ? [] : aiCars)){
       if (!a.mesh.visible || a.destroyed) continue;
       if (segDist(a.mesh.position, prev, b.mesh.position) < 2.6){
         b.active=false; b.mesh.visible=false;
@@ -1786,15 +1801,16 @@ function updateBullets(dt){
   for (let i=explosions.length-1;i>=0;i--){
     const e = explosions[i];
     e.life -= dt;
-    if (e.life <= 0){ scene.remove(e.mesh); e.mesh.material.dispose(); explosions.splice(i,1); continue; }
+    if (e.life <= 0){ if (e.mesh.parent) e.mesh.parent.remove(e.mesh); e.mesh.material.dispose(); explosions.splice(i,1); continue; }
     const k = 1 - e.life/e.max;
     e.mesh.scale.setScalar(0.5 + k*7);
     e.mesh.material.opacity = 0.95*(1-k);
   }
 }
-function resetBullets(){
-  for (const b of bullets){ b.active=false; b.mesh.visible=false; }
-  for (const e of explosions){ scene.remove(e.mesh); e.mesh.material.dispose(); }
+function resetBullets(world){
+  const target = world || scene;
+  for (const b of bullets){ b.active=false; b.mesh.visible=false; target.add(b.mesh); }   // bullets live in the world being drawn
+  for (const e of explosions){ if (e.mesh.parent) e.mesh.parent.remove(e.mesh); e.mesh.material.dispose(); }
   explosions.length = 0;
   bulletCooldown = 0;
 }
@@ -1980,8 +1996,8 @@ function updatePlayer(dt){
   const ei = elevInfo.index;
   const onBridge = bridgeOf[ei] >= 0 || deckOf[(ei-5+N)%N] || deckOf[ei] || deckOf[(ei+5)%N];
   const atApex = atBridgeApex(ei);
-  if (atApex && !bridgeApexPrev && !player.finished && Math.abs(player.speed)*3.6 >= 250){
-    yeeHaw();
+  if (atApex && !bridgeApexPrev && !player.finished && Math.abs(player.speed)*3.6 >= 249){
+    if (Math.abs(player.speed)*3.6 >= 299) yeeHaw();   // only at the 300 km/h top speed
     player.airTime = HOP_TIME;
     player.airDuration = HOP_TIME;
   }
@@ -2025,8 +2041,10 @@ function updatePlayer(dt){
   if (dp > 0.5) dp -= 1;
   else if (dp < -0.5) dp += 1;
   if (Math.abs(dp) > 0.0001) player.dir = dp > 0 ? 1 : -1;
-  player.lapDist += dp;
-  if (Math.abs(player.lapDist) >= 1){
+  // Laps only count on the DAY circuit: the night circuit is a side trip through
+  // the wormhole, and the race can only finish at the day start/finish line.
+  if (!inNight) player.lapDist += dp; else nightDist += dp;
+  if (!inNight && Math.abs(player.lapDist) >= 1){
     const lapTime = raceTime - lapStartTime;
     if (lapTime > 0.1 && (bestLap === 0 || lapTime < bestLap)) bestLap = lapTime;
     lapStartTime = raceTime;
@@ -2066,7 +2084,8 @@ function updateAI(car, dt){
   const variation = Math.sin(car.progress*Math.PI*8 + car.phase)*3;
   const gap = playerDist() - ((car.lap||0) + car.progress);
   const rubber = Math.max(-4, Math.min(6, gap*18));
-  car.speed = Math.max(18, Math.min(48, car.baseSpeed + variation + rubber));
+  car.bump = (car.bump || 0) * Math.exp(-dt*0.8);          // collision speed fades back to normal over a few seconds
+  car.speed = Math.max(0, Math.max(18, Math.min(48, car.baseSpeed + variation + rubber)) + car.bump);
 }
 
 function carSeparation(pa, ya, pb, yb){
@@ -2100,15 +2119,17 @@ function checkAICollisions(dt){
     const d = Math.sqrt(dx*dx + dz*dz) || 1;
     const sep = carSeparation(pp, player.yaw, ap, a.mesh.rotation.y);
     if (!sep) continue;                        // no real body contact
-    pp.x += sep.x * (sep.depth + 0.05);        // solid body: push out, don't pass through
-    pp.z += sep.z * (sep.depth + 0.05);
     const ry = a.mesh.rotation.y;
     const along = dx*Math.sin(ry) + dz*Math.cos(ry);       // + in front of rival, - behind it
     const lateral = dx*Math.cos(ry) - dz*Math.sin(ry);
     const rearHit = along < -Math.abs(lateral);            // struck the rival's back
     const keep = rearHit ? 0.8 : 0.9;                      // 20% rear, 10% side
+    const speedBefore = player.speed;
     player.speed *= keep;
     player.targetSpeed *= keep;
+    // conservation of momentum (equal masses): the speed you lose goes to the rival, so the
+    // cars separate through their changed speeds instead of being pushed apart
+    a.bump = Math.max(-10, Math.min(25, (a.bump || 0) + (speedBefore - player.speed)));
     player.slip = Math.min(1, player.slip + 0.15);
     aiBumpCooldown = 0.35;                     // avoid repeated hits every frame
     bumpShake = 0.16;
@@ -2163,6 +2184,7 @@ let totalLaps = 1;   // press 1-9 to change at any time
 let aiBumpCooldown = 0;
 let bumpShake = 0;
 let bridgeApexPrev = false;
+let nightDist = 0, nightDir = 1, nightBase = 0;   // distance driven at night (for the blue map line)
 let aiPassed = false;
 const AI_OUT_OF_VIEW = 30;   // metres behind before the rival is recycled
 
@@ -2176,6 +2198,7 @@ function placeAIAhead(){
   a.lap = lap;
   a.baseSpeed = Math.max(28, Math.min(44, Math.abs(player.speed) + 2 + Math.random()*4));
   a.speed = a.baseSpeed;
+  a.bump = 0;
   a.phase = Math.random()*Math.PI*2;
   a.offset = racingLineOffset(Math.floor(a.progress*(N-1)));
   aiPassed = false;
@@ -2223,11 +2246,14 @@ function triggerManualBoost(){
 }
 
 function updateDriftScore(dt){
-  const active = state === 'racing' && !paused && !player.finished && player.drifting && Math.abs(player.speed) > 4;
+  const spd = player.speed;
+  const drifting = player.drifting;
+  const amt = player.driftAmount;
+  const active = state === 'racing' && !paused && !player.finished && drifting && Math.abs(spd) > 4;
   if (active){
     driftTime += dt;
     driftCombo = 1 + Math.min(4, Math.floor(driftTime/1.2));
-    driftChain += dt * Math.abs(player.speed) * (0.5 + player.driftAmount) * 2 * driftCombo;
+    driftChain += dt * Math.abs(spd) * (0.5 + amt) * 2 * driftCombo;
   } else if (driftChain > 0){
     if (driftTime > 0.35) driftScore += Math.round(driftChain);
     driftChain = 0; driftTime = 0; driftCombo = 1;
@@ -2263,12 +2289,21 @@ function updateRacePosition(){
 }
 
 function restart(){
+  if (inNight){
+    inNight = false;
+    night.active = false;
+    nightScene.remove(playerRoot);
+    scene.add(playerRoot);
+    portalCooldown = 2;
+  }
+  portalPrevSd = null;
   player.progress = 0.005; player.prevProgress=0.005; player.speed=0; player.targetSpeed=0; player.yaw=0; player.moveYaw=0; player.slip=0; player.driftAmount=0; player.steerAngle=0; player.lap=0; player.lapDist=0; player.dir=1; player.finished=false; player.finishTime=0; player.curIdx=undefined; player.edge=0; player.onWhiteLine=false; player.bridgeTilt=0; player.airTime=0; player.airDuration=0; player.hop=0;
   placeAtProgress(player, 0.005, 0);
   placeAIAhead();
   aiBumpCooldown = 0;
   bumpShake = 0;
   bridgeApexPrev = false;
+  nightDist = 0;
   bestLap = 0; lapStartTime = 0; racePosition = 1;
   driftScore = 0; driftChain = 0; driftTime = 0; driftCombo = 1;
   boostFlash = 0; boostTime = 0; manualBoostTime = 0; manualBoostCooldown = 0;
@@ -2306,6 +2341,48 @@ function returnToMenu(){
 }
 
 // ---------- Minimap ----------
+function drawNightMinimap(){
+  const minimap = document.getElementById('minimap');
+  if (!minimap) return;
+  const mctx = minimap.getContext('2d');
+  const mw = minimap.width, mh = minimap.height;
+  mctx.clearRect(0,0,mw,mh);
+  mctx.fillStyle = 'rgba(3,8,20,0.85)';
+  mctx.fillRect(0,0,mw,mh);
+  let minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
+  nightSamples.forEach(s=>{ minX=Math.min(minX,s.p.x); maxX=Math.max(maxX,s.p.x); minZ=Math.min(minZ,s.p.z); maxZ=Math.max(maxZ,s.p.z); });
+  const pad=12;
+  const sc=Math.min((mw-pad*2)/(maxX-minX), (mh-pad*2)/(maxZ-minZ));
+  const ox=pad+(mw-pad*2-(maxX-minX)*sc)/2 - minX*sc;
+  const oz=pad+(mh-pad*2-(maxZ-minZ)*sc)/2 - minZ*sc;
+  const toM = p => ({ x:p.x*sc+ox, y:p.z*sc+oz });
+  mctx.lineJoin='round'; mctx.lineCap='round';
+  mctx.strokeStyle='#3f6fbf'; mctx.lineWidth=4;
+  mctx.beginPath();
+  nightSamples.forEach((s,i)=>{ const m=toM(s.p); if(i===0) mctx.moveTo(m.x,m.y); else mctx.lineTo(m.x,m.y); });
+  mctx.closePath(); mctx.stroke();
+  mctx.strokeStyle='#8fe8ff'; mctx.lineWidth=1.5; mctx.stroke();
+  // start portal
+  const sp = toM(nightSamples[portalIdx*NS_MUL].p);
+  mctx.fillStyle='#8fe8ff';
+  mctx.beginPath(); mctx.arc(sp.x, sp.y, 3.5, 0, Math.PI*2); mctx.fill();
+  const sf = toM(nightSamples[0].p);
+  mctx.fillStyle='#ffcc00';
+  mctx.fillRect(sf.x-3, sf.y-3, 6, 6);
+  // player arrow
+  const pm = toM(playerRoot.position);
+  const dx = Math.sin(night.yaw), dy = Math.cos(night.yaw);
+  const px = -dy, py = dx;
+  mctx.beginPath();
+  mctx.moveTo(pm.x + dx*8, pm.y + dy*8);
+  mctx.lineTo(pm.x - dx*5 + px*5, pm.y - dy*5 + py*5);
+  mctx.lineTo(pm.x - dx*5 - px*5, pm.y - dy*5 - py*5);
+  mctx.closePath();
+  mctx.fillStyle='#ff3333';
+  mctx.fill();
+  mctx.strokeStyle='#fff'; mctx.lineWidth=1.5; mctx.stroke();
+}
+
 function drawMinimap(){
   const minimap = document.getElementById('minimap');
   if (!minimap) return;
@@ -2338,22 +2415,34 @@ function drawMinimap(){
     mctx.stroke();
   });
   // completed portion fills in green in the direction the car is travelling
-  const done = Math.max(0, Math.min(1, playerDist() / totalLaps));
+  // Day: green fills from the start/finish line as the race progresses.
+  // Night: the map starts all grey (no green) and a blue line grows from the wormhole,
+  // in the direction you entered, until it has gone all the way round.
+  const done = inNight ? Math.max(0, Math.min(1, nightDist*nightDir))
+                       : Math.max(0, Math.min(1, playerDist() / totalLaps));
+  const progDir = inNight ? nightDir : player.dir;
+  const progBase = inNight ? portalIdx : 0;
   if (done > 0){
     const steps = Math.max(1, Math.ceil((samples.length-1)*done));
-    mctx.strokeStyle='#22dd55'; mctx.lineWidth=4;
+    mctx.strokeStyle = inNight ? '#2f6bff' : '#22dd55'; mctx.lineWidth=4;
     mctx.beginPath();
     for (let k=0;k<=steps;k++){
-      const i = player.dir < 0 ? ((N - k) % N + N) % N : k;
+      const i = (((progBase + progDir*k) % N) + N) % N;
       const m=toM(samples[i].p); if(k===0) mctx.moveTo(m.x,m.y); else mctx.lineTo(m.x,m.y);
     }
     mctx.stroke();
-    mctx.strokeStyle='#aaffbf'; mctx.lineWidth=1.5; mctx.stroke();
+    mctx.strokeStyle = inNight ? '#a9c8ff' : '#aaffbf'; mctx.lineWidth=1.5; mctx.stroke();
   }
   // start/finish line
   const start = toM(samples[0].p);
   mctx.fillStyle='#ffcc00';
   mctx.fillRect(start.x-3, start.y-3, 6, 6);
+  // wormhole portal marker
+  const pmk = toM(portalPos);
+  mctx.fillStyle='#8fe8ff';
+  mctx.beginPath();
+  mctx.arc(pmk.x, pmk.y, 3.5, 0, Math.PI*2);
+  mctx.fill();
   // player position arrow (AI cars are intentionally not drawn on the map)
   const pm = toM(player.mesh.position);
   const dx = Math.sin(player.yaw), dy = Math.cos(player.yaw);
@@ -2377,32 +2466,845 @@ function refreshLapUI(){
 }
 function updateHUD(){
   refreshLapUI();
+  const hudSpeed = player.speed;
   document.getElementById('time').textContent = 'TIME ' + raceTime.toFixed(3);
   document.getElementById('pos').textContent = 'POS ' + racePosition + '/' + (aiCars.length+1);
   document.getElementById('best').textContent = 'BEST ' + (bestLap ? bestLap.toFixed(3) : '--');
   document.getElementById('drift').textContent = 'DRIFT ' + driftScore + (driftChain > 0 ? ' +' + Math.round(driftChain) + ' x' + driftCombo : '');
   const speedLines = document.getElementById('speedlines');
   if (speedLines){
-    const fast = Math.max(0, (Math.abs(player.speed)/(220/3.6) - 0.65)/0.35);
+    const fast = Math.max(0, (Math.abs(hudSpeed)/(220/3.6) - 0.65)/0.35);
     speedLines.style.opacity = Math.min(0.9, fast*0.45 + boostFlash*0.9).toFixed(3);
   }
-  const zi = player.curIdx !== undefined ? player.curIdx % N : 0;
-  document.getElementById('zone').textContent = BIOMES[sampleBiome[zi]].name + '  ALT ' + Math.round(player.mesh.position.y) + (bridgeOf[zi] >= 0 ? '  [BRIDGE]' : '') + (tunnelOf[zi] >= 0 ? '  [TUNNEL]' : '') + (waterOf[zi] >= 0 ? '  [ICE]' : '') + (deckOf[zi] ? '  [OVERPASS]' : '');
+  if (inNight){
+    document.getElementById('zone').textContent = 'NIGHT CIRCUIT  ALT ' + Math.round(playerRoot.position.y) + '  [WORMHOLE]';
+  } else {
+    const zi = player.curIdx !== undefined ? player.curIdx % N : 0;
+    document.getElementById('zone').textContent = BIOMES[sampleBiome[zi]].name + '  ALT ' + Math.round(player.mesh.position.y) + (bridgeOf[zi] >= 0 ? '  [BRIDGE]' : '') + (tunnelOf[zi] >= 0 ? '  [TUNNEL]' : '') + (waterOf[zi] >= 0 ? '  [ICE]' : '') + (deckOf[zi] ? '  [OVERPASS]' : '');
+  }
   const gearTag = (player.edge > 0.05 ? '  [EDGE]' : '') + (player.drifting ? '  [DRIFT]' : (player.speed < -0.2 ? '  [REV]' : (gasOn ? '  [GAS]' : (brakeOn ? '  [BRAKE]' : ''))));
-  document.getElementById('speed').textContent = 'SPEED ' + Math.round(Math.abs(player.speed)*3.6) + gearTag;
+  document.getElementById('speed').textContent = 'SPEED ' + Math.round(Math.abs(hudSpeed)*3.6) + gearTag;
   const speedFill = document.getElementById('speedfill');
   const speedMark = document.getElementById('speedmark');
   const speedVal = document.getElementById('speedmin');
-  if (speedVal) speedVal.textContent = Math.round(Math.abs(player.speed)*3.6);
-  const speedPct = Math.min(100, Math.abs(player.speed)/HUD_MAX_SPEED*100);
+  if (speedVal) speedVal.textContent = Math.round(Math.abs(hudSpeed)*3.6);
+  const speedPct = Math.min(100, Math.abs(hudSpeed)/HUD_MAX_SPEED*100);
   if (speedFill) speedFill.style.height = speedPct + '%';
   if (speedMark) speedMark.style.bottom = speedPct + '%';
+}
+
+// ---------- Wormhole: night-time figure-of-eight circuit ----------
+const nightScene = new THREE.Scene();
+const nightCamera = new THREE.PerspectiveCamera(60, INTERNAL_W/INTERNAL_H, 0.1, 2200);
+nightScene.background = new THREE.Color(0x050a18);
+nightScene.fog = new THREE.Fog(0x0a1226, 90, 520);
+// the night world's own permanent headlight, kept in step with the car every frame
+const headLightNight = new THREE.SpotLight(0xffffcc, 2.6, 120, Math.PI/4, 0.4);
+headLightNight.target = new THREE.Object3D();
+nightScene.add(headLightNight);
+nightScene.add(headLightNight.target);
+const _hlTmp = new THREE.Vector3();
+function syncNightHeadLight(){
+  playerRoot.updateMatrixWorld(true);
+  _hlTmp.set(0, 1.5, 0); playerRoot.localToWorld(_hlTmp); headLightNight.position.copy(_hlTmp);
+  _hlTmp.set(0, 0, 5);   playerRoot.localToWorld(_hlTmp); headLightNight.target.position.copy(_hlTmp);
+}
+
+const NS_MUL = 4;                       // night road is sampled 4x finer than the day road
+const NIGHT_SAMPLES = N * NS_MUL;
+const NIGHT_HALF = TRACK_HALF;   // same width as the day road / physics
+const nightSamples = [];
+let nightTotalLen = 0;
+{
+  // Exactly the same path (and bridge heights) as the daytime circuit.
+  for (let i=0;i<NIGHT_SAMPLES;i++){
+    const t = i/NIGHT_SAMPLES;
+    const p = track.getPointAt((U0 + t) % 1);
+    const fi = t*N, a0 = Math.floor(fi), f = fi - a0;
+    p.y = samples[a0].p.y*(1-f) + samples[Math.min(a0+1, N)].p.y*f;
+    nightSamples.push({ p, tan: new THREE.Vector3(), side: new THREE.Vector3() });
+  }
+  const up = new THREE.Vector3(0,1,0);
+  for (let i=0;i<NIGHT_SAMPLES;i++){
+    const a = nightSamples[(i-1+NIGHT_SAMPLES)%NIGHT_SAMPLES].p;
+    const b = nightSamples[(i+1)%NIGHT_SAMPLES].p;
+    const tan = b.clone().sub(a).normalize();
+    nightSamples[i].tan.copy(tan);
+    nightSamples[i].side.crossVectors(tan, up).normalize();
+  }
+  for (let i=1;i<=NIGHT_SAMPLES;i++){
+    nightTotalLen += nightSamples[i%NIGHT_SAMPLES].p.distanceTo(nightSamples[i-1].p);
+  }
+}
+// true when no low road passes close by (so a trestle leg won't stand on another road)
+function nightClearBelow(s){
+  for (let j=0;j<NIGHT_SAMPLES;j+=2){
+    const q = nightSamples[j].p;
+    if (q.y < 1.0){ const dx=q.x-s.p.x, dz=q.z-s.p.z; if (dx*dx+dz*dz < 18*18) return false; }
+  }
+  return true;
+}
+
+// --- night sky: stars + moon ---
+const nightStarUniforms = { uTime:{ value:0 } };
+const nightSky = new THREE.Group();
+nightScene.add(nightSky);
+{
+  const starGeo = new THREE.BufferGeometry();
+  const starN = 700, starPos = new Float32Array(starN*3);
+  for (let i=0;i<starN;i++){
+    const u = Math.random()*Math.PI*2, v = Math.random()*0.85 + 0.02;
+    const r = 1000;
+    starPos[i*3]   = Math.cos(u)*Math.cos(v)*r;
+    starPos[i*3+1] = Math.sin(v)*r;
+    starPos[i*3+2] = Math.sin(u)*Math.cos(v)*r;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos,3));
+  // small, white, twinkling stars (each has its own phase, size and tint)
+  const starPhase = new Float32Array(starN), starSize = new Float32Array(starN), starCol = new Float32Array(starN*3);
+  for (let i=0;i<starN;i++){
+    starPhase[i] = Math.random();
+    starSize[i] = 1.0 + Math.random()*0.9;
+    const k = 0.75 + Math.random()*0.25;
+    starCol[i*3] = k; starCol[i*3+1] = k; starCol[i*3+2] = k;
+  }
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase,1));
+  starGeo.setAttribute('aSize', new THREE.BufferAttribute(starSize,1));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(starCol,3));
+  const starMat = new THREE.ShaderMaterial({
+    uniforms: nightStarUniforms,
+    transparent: true, depthWrite: false, fog: false,
+    vertexShader: `
+      attribute float aPhase; attribute float aSize; attribute vec3 aColor;
+      uniform float uTime; varying float vTw; varying vec3 vCol;
+      void main(){
+        vTw = 0.5 + 0.5*sin(uTime*(1.4 + aPhase*2.2) + aPhase*6.2831);
+        vCol = aColor;
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0);
+        gl_PointSize = aSize*(0.75 + 0.5*vTw);
+      }`,
+    fragmentShader: `
+      varying float vTw; varying vec3 vCol;
+      void main(){
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        gl_FragColor = vec4(vCol, (0.3 + 0.7*vTw)*smoothstep(0.5, 0.15, d));
+      }`
+  });
+  nightSky.add(new THREE.Points(starGeo, starMat));
+
+  const moon = new THREE.Mesh(new THREE.SphereGeometry(26, 16, 12), new THREE.MeshBasicMaterial({ color:0xfff4c2, fog:false }));
+  moon.position.set(-300, 210, -520);
+  nightSky.add(moon);
+  const halo = new THREE.Mesh(new THREE.SphereGeometry(40, 16, 12), new THREE.MeshBasicMaterial({ color:0xffeeb0, transparent:true, opacity:0.14, fog:false, depthWrite:false }));
+  halo.position.copy(moon.position);
+  nightSky.add(halo);
+}
+
+const nightLampPos = [];
+const nightLampLights = [];
+// --- night lighting ---
+const nightAmbient = new THREE.AmbientLight(0x2a3a66, 1.15);
+nightScene.add(nightAmbient);
+const nightMoon = new THREE.DirectionalLight(0xb9ccff, 0.85);
+nightMoon.position.set(-80, 140, -60);
+nightScene.add(nightMoon);
+const nightFill = new THREE.HemisphereLight(0x3a4f8a, 0x101828, 0.5);
+nightScene.add(nightFill);
+
+// --- snowy ground ---
+{
+  const groundMat = new THREE.MeshLambertMaterial({ color:0xdfe8f5 });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 1800), groundMat);
+  ground.rotation.x = -Math.PI/2;
+  ground.position.y = -0.08;
+  nightScene.add(ground);
+}
+
+// --- road ribbon + overpass supports ---
+{
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = '#22304a'; cx.fillRect(0,0,64,64);
+  for (let i=0;i<260;i++){
+    cx.fillStyle = Math.random()>0.5 ? '#1b2740' : '#2b3d5c';
+    cx.fillRect(Math.random()*64, Math.random()*64, 2, 2);
+  }
+  cx.fillStyle = '#66e0ff';
+  cx.fillRect(1,0,2,64); cx.fillRect(61,0,2,64);
+  cx.fillStyle = '#8fe8ff';
+  for (let y=0;y<64;y+=14) cx.fillRect(30,y,4,7);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = tex.minFilter = THREE.NearestFilter;
+  tex.repeat.set(1, Math.max(4, Math.round(nightTotalLen/42)));
+  const roadMat = new THREE.MeshLambertMaterial({ map:tex, emissive:0xffffff, emissiveMap:tex, emissiveIntensity:0.22, side:THREE.DoubleSide });
+
+  const rings = [];
+  for (let i=0;i<=NIGHT_SAMPLES;i++){
+    const s = nightSamples[i%NIGHT_SAMPLES];
+    const l = s.p.clone().addScaledVector(s.side, -NIGHT_HALF);
+    const r = s.p.clone().addScaledVector(s.side,  NIGHT_HALF);
+    rings.push([l, r]);
+  }
+  const road = ringStrip(rings, roadMat);
+  nightScene.add(road);
+
+  // --- rickety wooden bridge over the raised overpass ---
+  {
+    const woodCv = document.createElement('canvas'); woodCv.width = woodCv.height = 64;
+    const wctx = woodCv.getContext('2d');
+    wctx.fillStyle = '#9a6238'; wctx.fillRect(0,0,64,64);
+    for (let i=0;i<48;i++){
+      const y = Math.random()*64;
+      wctx.strokeStyle = Math.random()>0.5 ? 'rgba(60,35,15,0.45)' : 'rgba(200,150,95,0.35)';
+      wctx.lineWidth = 1 + Math.random()*2;
+      wctx.beginPath();
+      wctx.moveTo(0,y);
+      wctx.bezierCurveTo(20, y+(Math.random()-0.5)*7, 44, y+(Math.random()-0.5)*7, 64, y+(Math.random()-0.5)*5);
+      wctx.stroke();
+    }
+    const woodTex = new THREE.CanvasTexture(woodCv);
+    woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping;
+    woodTex.repeat.set(2,1);
+    const woodMat = new THREE.MeshLambertMaterial({ map:woodTex, emissive:0x1e0f05 });
+
+    const makeWood = (geo, list)=>{
+      const mesh = new THREE.InstancedMesh(geo, woodMat, list.length);
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0,0,0,'YXZ');
+      const sc = new THREE.Vector3(), col = new THREE.Color();
+      list.forEach((t,i)=>{
+        e.set(t.rx||0, t.ry||0, t.rz||0);
+        q.setFromEuler(e);
+        sc.set(t.sx||1, t.sy||1, t.sz||1);
+        m.compose(t.p, q, sc);
+        mesh.setMatrixAt(i, m);
+        const v = t.shade ?? 1;
+        col.setRGB(v, v*0.97, v*0.9);
+        mesh.setColorAt(i, col);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.frustumCulled = false;
+      return mesh;
+    };
+
+    const deckHalf = NIGHT_HALF + 1.2;
+    const stepLen = nightTotalLen / NIGHT_SAMPLES;
+    const planks = [], stringers = [], crosses = [], posts = [], rails = [], trestles = [], braces = [], fascia = [];
+
+    for (let i=0;i<NIGHT_SAMPLES;i++){
+      const s = nightSamples[i];
+      if (s.p.y < 0.12) continue;
+      const yaw = Math.atan2(s.tan.x, s.tan.z);
+      const pitch = -Math.atan2(s.tan.y, Math.hypot(s.tan.x, s.tan.z));
+      const jitter = (Math.random()-0.5)*0.035;
+
+      // deck planks laid across the road, slightly crooked
+      planks.push({
+        p:new THREE.Vector3(s.p.x, s.p.y - 0.13 + (Math.random()-0.5)*0.035, s.p.z),
+        ry:yaw + jitter, rx:pitch, shade:0.78 + Math.random()*0.32
+      });
+
+      // thick beams running along each edge
+      for (const sign of [-1,1]){
+        stringers.push({
+          p:s.p.clone().addScaledVector(s.side, sign*(deckHalf-0.45)).setY(s.p.y - 0.66),
+          ry:yaw, rx:pitch, shade:0.7 + Math.random()*0.25
+        });
+        // solid side board so the road below can't be seen between the beams
+        fascia.push({
+          p:s.p.clone().addScaledVector(s.side, sign*(deckHalf+0.02)).setY(s.p.y - 0.42),
+          ry:yaw, rx:pitch, shade:0.72 + Math.random()*0.22
+        });
+      }
+
+      // leaning rail posts every few metres
+      if (i % 8 === 0){
+        for (const sign of [-1,1]){
+          posts.push({
+            p:s.p.clone().addScaledVector(s.side, sign*(deckHalf-0.5)).setY(s.p.y + 0.55),
+            ry:yaw, rx:(Math.random()-0.5)*0.14, rz:(Math.random()-0.5)*0.14,
+            shade:0.72 + Math.random()*0.28
+          });
+        }
+      }
+      for (const sign of [-1,1]){
+        rails.push({
+          p:s.p.clone().addScaledVector(s.side, sign*(deckHalf-0.5)).setY(s.p.y + 1.08),
+          ry:yaw, rx:pitch, shade:0.68 + Math.random()*0.2
+        });
+      }
+
+      // cross beams under the deck
+      if (i % 5 === 0){
+        crosses.push({ p:new THREE.Vector3(s.p.x, s.p.y - 0.6, s.p.z), ry:yaw, rx:pitch, shade:0.7 + Math.random()*0.2 });
+      }
+
+      // trestle bents down to the snow
+      if (i % 12 === 0 && s.p.y > 1.4 && nightClearBelow(s)){
+        const h = s.p.y - 0.9;
+        for (const sign of [-1,1]){
+          trestles.push({
+            p:s.p.clone().addScaledVector(s.side, sign*(deckHalf-1.0)).setY(h*0.5),
+            ry:yaw, rx:(Math.random()-0.5)*0.06, rz:(Math.random()-0.5)*0.06,
+            sy:h, shade:0.65 + Math.random()*0.2
+          });
+        }
+        // horizontal tie beam
+        crosses.push({ p:new THREE.Vector3(s.p.x, s.p.y - 1.5, s.p.z), ry:yaw, rx:pitch, shade:0.65 });
+        // crossed diagonal braces between the legs
+        const span = deckHalf*2 - 2.0;
+        const braceLen = Math.hypot(span, h*0.8);
+        const ang = Math.atan2(h*0.8, span);
+        for (const dir of [-1,1]){
+          braces.push({ p:new THREE.Vector3(s.p.x, h*0.5, s.p.z), ry:yaw, rz:ang*dir, sx:braceLen, shade:0.6 + Math.random()*0.15 });
+        }
+      }
+    }
+
+    const plankGeo   = new THREE.BoxGeometry(deckHalf*2, 0.34, stepLen*0.97);
+    const stringerGeo= new THREE.BoxGeometry(0.55, 0.72, stepLen*1.04);
+    const fasciaGeo  = new THREE.BoxGeometry(0.16, 1.0, stepLen*1.04);
+    const crossGeo   = new THREE.BoxGeometry(deckHalf*2 + 0.5, 0.5, 0.5);
+    const postGeo    = new THREE.BoxGeometry(0.34, 1.15, 0.34);
+    const railGeo    = new THREE.BoxGeometry(0.22, 0.22, stepLen*1.04);
+    const trestleGeo = new THREE.BoxGeometry(0.62, 1, 0.62);
+    const braceGeo   = new THREE.BoxGeometry(1, 0.34, 0.34);
+
+    // dark under-deck so the gaps between planks read as shadow, not road markings
+    const underRings = [];
+    for (let i=0;i<NIGHT_SAMPLES;i++){
+      const s = nightSamples[i];
+      if (s.p.y < 0.12) continue;
+      underRings.push([
+        s.p.clone().addScaledVector(s.side, -(deckHalf+0.12)).setY(s.p.y - 0.36),
+        s.p.clone().addScaledVector(s.side,  (deckHalf+0.12)).setY(s.p.y - 0.36)
+      ]);
+    }
+    nightScene.add(ringStrip(underRings, new THREE.MeshLambertMaterial({ color:0x241408, side:THREE.DoubleSide })));
+
+    nightScene.add(makeWood(plankGeo, planks));
+    nightScene.add(makeWood(stringerGeo, stringers));
+    nightScene.add(makeWood(fasciaGeo, fascia));
+    nightScene.add(makeWood(crossGeo, crosses));
+    nightScene.add(makeWood(postGeo, posts));
+    nightScene.add(makeWood(railGeo, rails));
+    nightScene.add(makeWood(trestleGeo, trestles));
+    nightScene.add(makeWood(braceGeo, braces));
+  }
+
+  // glowing edge posts to mark the circuit at night
+  const postGeo = new THREE.BoxGeometry(0.35, 1.6, 0.35);
+  const lampGeo = new THREE.SphereGeometry(0.32, 6, 5);
+  const postMat = new THREE.MeshLambertMaterial({ color:0x334066 });
+  const lampMat = new THREE.MeshBasicMaterial({ color:0xffb347 });
+
+  // soft orange halo texture for the roadside lamps
+  const lampGlowCanvas = document.createElement('canvas');
+  lampGlowCanvas.width = lampGlowCanvas.height = 64;
+  const lctx = lampGlowCanvas.getContext('2d');
+  const lgrad = lctx.createRadialGradient(32,32,0,32,32,32);
+  lgrad.addColorStop(0,'rgba(255,220,160,1)');
+  lgrad.addColorStop(0.3,'rgba(255,158,64,0.6)');
+  lgrad.addColorStop(1,'rgba(255,120,20,0)');
+  lctx.fillStyle = lgrad;
+  lctx.fillRect(0,0,64,64);
+  const lampGlowTex = new THREE.CanvasTexture(lampGlowCanvas);
+  const lampGlowMat = new THREE.SpriteMaterial({ map:lampGlowTex, color:0xffa53a, transparent:true, opacity:0.85, blending:THREE.AdditiveBlending, depthWrite:false, fog:false });
+
+  for (let i=0;i<NIGHT_SAMPLES;i+=40){
+    const s = nightSamples[i];
+    for (const sign of [-1, 1]){
+      const base = s.p.clone().addScaledVector(s.side, sign*(NIGHT_HALF+0.9));
+      const post = new THREE.Mesh(postGeo, postMat);
+      post.position.set(base.x, base.y+0.8, base.z);
+      nightScene.add(post);
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(base.x, base.y+1.75, base.z);
+      nightScene.add(lamp);
+      const glow = new THREE.Sprite(lampGlowMat);
+      glow.position.copy(lamp.position);
+      glow.scale.set(3.4, 3.4, 1);
+      nightScene.add(glow);
+      nightLampPos.push(lamp.position.clone());
+    }
+  }
+}
+
+for (let k=0;k<10;k++){   // a small pool of real lights, moved to the lamps nearest the car
+  const pl = new THREE.PointLight(0xffa040, 1.15, 24, 2);
+  pl.position.set(0,-100,0);
+  nightScene.add(pl);
+  nightLampLights.push(pl);
+}
+function updateNightLamps(){
+  const p = playerRoot.position;
+  const order = nightLampPos.map((q,i)=>({ i, d:(q.x-p.x)**2 + (q.y-p.y)**2 + (q.z-p.z)**2 })).sort((a,b)=>a.d-b.d);
+  nightLampLights.forEach((pl,k)=>{ if (order[k]) pl.position.copy(nightLampPos[order[k].i]); });
+}
+
+// --- fir forest ---
+{
+  const dummy = new THREE.Object3D();
+  const treeMat = new THREE.MeshLambertMaterial({ vertexColors:true });
+  const places = [];
+  const nearestNight = (x,z)=>{
+    let best = Infinity;
+    for (let i=0;i<NIGHT_SAMPLES;i+=3){
+      const p = nightSamples[i].p;
+      const dx = x-p.x, dz = z-p.z, d = dx*dx+dz*dz;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  };
+  for (let k=0;k<7000 && places.length<2200;k++){
+    const s = nightSamples[Math.floor(Math.random()*NIGHT_SAMPLES)];
+    const sign = Math.random()<0.5 ? -1 : 1;
+    const dist = 17 + Math.pow(Math.random(),1.35)*190;
+    const x = s.p.x + s.side.x*sign*dist + (Math.random()-0.5)*22;
+    const z = s.p.z + s.side.z*sign*dist + (Math.random()-0.5)*22;
+    if (Math.abs(x) > 960 || Math.abs(z) > 860) continue;
+    if (nearestNight(x,z) < 15.5) continue;
+    places.push({ x, z, s: 0.9 + Math.random()*1.4, ry: Math.random()*6.28, tint: 0.55 + Math.random()*0.45 });
+  }
+  const forest = new THREE.InstancedMesh(KINDS.snowPine, treeMat, places.length);
+  const col = new THREE.Color();
+  places.forEach((o,k)=>{
+    dummy.position.set(o.x, -0.2, o.z);
+    dummy.rotation.set(0, o.ry, 0);
+    dummy.scale.set(o.s, o.s*(0.95+Math.random()*0.3), o.s);
+    dummy.updateMatrix();
+    forest.setMatrixAt(k, dummy.matrix);
+    col.setRGB(o.tint*0.75, o.tint*0.95, o.tint*1.05);
+    forest.setColorAt(k, col);
+  });
+  forest.frustumCulled = false;
+  nightScene.add(forest);
+}
+
+// --- night snowfall ---
+const NIGHT_SNOW_COUNT = 1500;
+const nightSnowGeo = new THREE.BufferGeometry();
+const nightSnowPos = new Float32Array(NIGHT_SNOW_COUNT*3);
+const nightSnowFall = new Float32Array(NIGHT_SNOW_COUNT);
+const nightSnowSway = new Float32Array(NIGHT_SNOW_COUNT);
+for (let i=0;i<NIGHT_SNOW_COUNT;i++){
+  nightSnowPos[i*3]   = (Math.random()-0.5)*620;
+  nightSnowPos[i*3+1] = Math.random()*70;
+  nightSnowPos[i*3+2] = (Math.random()-0.5)*520;
+  nightSnowFall[i] = 5 + Math.random()*6;
+  nightSnowSway[i] = Math.random()*Math.PI*2;
+}
+nightSnowGeo.setAttribute('position', new THREE.BufferAttribute(nightSnowPos,3));
+const nightSnow = new THREE.Points(nightSnowGeo, new THREE.PointsMaterial({ color:0xb4b4b4, size:0.85, transparent:true, opacity:0.9, depthWrite:false }));
+nightSnow.frustumCulled = false;
+nightScene.add(nightSnow);
+
+// --- drift snow spray on the night circuit ---
+const NIGHT_SPRAY_MAX = 260;
+const nightSprayGeo = new THREE.BufferGeometry();
+const nightSprayPos = new Float32Array(NIGHT_SPRAY_MAX*3);
+const nightSprayVel = new Float32Array(NIGHT_SPRAY_MAX*3);
+const nightSprayLife = new Float32Array(NIGHT_SPRAY_MAX);
+for (let i=0;i<NIGHT_SPRAY_MAX;i++) nightSprayPos[i*3+1] = -1000;
+nightSprayGeo.setAttribute('position', new THREE.BufferAttribute(nightSprayPos,3));
+const nightSpray = new THREE.Points(nightSprayGeo, new THREE.PointsMaterial({ color:0xe8f6ff, size:1.4, transparent:true, opacity:0.85, depthWrite:false }));
+nightSpray.frustumCulled = false;
+nightScene.add(nightSpray);
+let nightSprayCursor = 0;
+
+function emitNightSpray(){
+  if (!player.drifting || Math.abs(player.speed) < 4) return;
+  const fx = Math.sin(player.yaw), fz = Math.cos(player.yaw);
+  const rx = fz, rz = -fx;
+  const p = playerRoot.position;
+  for (let k=0;k<3;k++){
+    const i = nightSprayCursor++ % NIGHT_SPRAY_MAX;
+    const side = k%2 === 0 ? -1 : 1;
+    nightSprayPos[i*3]   = p.x - fx*1.7 + rx*0.95*side + (Math.random()-0.5)*0.7;
+    nightSprayPos[i*3+1] = p.y + 0.35;
+    nightSprayPos[i*3+2] = p.z - fz*1.7 + rz*0.95*side + (Math.random()-0.5)*0.7;
+    nightSprayVel[i*3]   = -fx*4 + rx*2.2*side + (Math.random()-0.5)*1.4;
+    nightSprayVel[i*3+1] = 1.8 + Math.random()*2.2;
+    nightSprayVel[i*3+2] = -fz*4 + rz*2.2*side + (Math.random()-0.5)*1.4;
+    nightSprayLife[i] = 0.55 + Math.random()*0.4;
+  }
+}
+
+function updateNightSpray(dt){
+  emitNightSpray();
+  for (let i=0;i<NIGHT_SPRAY_MAX;i++){
+    if (nightSprayLife[i] <= 0) continue;
+    nightSprayLife[i] -= dt;
+    if (nightSprayLife[i] <= 0){ nightSprayPos[i*3+1] = -1000; continue; }
+    nightSprayVel[i*3+1] -= 6*dt;
+    nightSprayPos[i*3]   += nightSprayVel[i*3]*dt;
+    nightSprayPos[i*3+1] += nightSprayVel[i*3+1]*dt;
+    nightSprayPos[i*3+2] += nightSprayVel[i*3+2]*dt;
+  }
+  nightSprayGeo.attributes.position.needsUpdate = true;
+}
+
+// --- wormhole ring: the same ring in the same place on the day and night circuits ---
+const portalIdx = waterCrossings.length ? (waterCrossings[0].idx + 15) % N : 0;
+const portalSample = samples[portalIdx];
+const portalPos = portalSample.p.clone();
+const PORTAL_R = 5.2;      // ring radius
+const PORTAL_Y = 4.6;      // ring centre height above the road
+let portalCooldown = 0;
+let portalPrevSd = null;   // car's distance along the road from the ring plane last frame
+const portalPrevPos = new THREE.Vector3();
+const portalFx = [];       // animated parts of both rings
+// The wormhole disc is a window onto the other circuit: both worlds share the same
+// coordinates, so the other world is rendered from the normal camera into a small
+// texture and shown inside the ring in screen space.
+const portalRT = new THREE.WebGLRenderTarget(INTERNAL_W, INTERNAL_H);
+const portalViewMat = new THREE.ShaderMaterial({
+  uniforms: { tView:{ value: portalRT.texture }, res:{ value: new THREE.Vector2(INTERNAL_W, INTERNAL_H) } },
+  side: THREE.DoubleSide,
+  vertexShader: 'void main(){ gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+  fragmentShader: 'uniform sampler2D tView; uniform vec2 res; void main(){ gl_FragColor = vec4(texture2D(tView, gl_FragCoord.xy/res).rgb, 1.0);\n#include <colorspace_fragment>\n}'
+});
+const _pvDir = new THREE.Vector3(), _pvTo = new THREE.Vector3();
+function renderPortalView(dt){
+  _pvTo.copy(portalPos).sub(camera.position);
+  camera.getWorldDirection(_pvDir);
+  if (_pvTo.length() > 340 || _pvTo.dot(_pvDir) < -8) return;   // ring far away or behind the camera
+  const other = inNight ? scene : nightScene;
+  if (!inNight){                       // seeing the night world from the day circuit: keep its sky, stars, lamps and snow alive
+    nightSky.position.copy(camera.position);
+    nightStarUniforms.uTime.value = raceTime;
+    updateNightLamps();
+    updateNightSnow(dt);
+  }
+  for (const fx of portalFx) if (fx.world === other) fx.disc.visible = false;   // no feedback loop
+  const prevTarget = renderer.getRenderTarget();
+  renderer.setRenderTarget(portalRT);
+  renderer.render(other, camera);
+  renderer.setRenderTarget(prevTarget);
+  for (const fx of portalFx) if (fx.world === other) fx.disc.visible = true;
+}
+function buildPortal(targetScene){
+  const g = new THREE.Group();
+  g.position.copy(portalPos);
+  g.position.y += PORTAL_Y;
+  g.rotation.y = Math.atan2(portalSample.tan.x, portalSample.tan.z);
+  g.add(new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R, 0.5, 8, 32), new THREE.MeshBasicMaterial({ color:0x8fe8ff })));
+  const glow = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R+0.7, 0.9, 8, 32), new THREE.MeshBasicMaterial({ color:0x3f8fff, transparent:true, opacity:0.35, depthWrite:false }));
+  g.add(glow);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(PORTAL_R-0.3, 32), portalViewMat);
+  g.add(disc);
+  g.add(new THREE.PointLight(0x6fd0ff, 2.4, 46));
+  targetScene.add(g);
+  portalFx.push({ disc, glow, world: targetScene });
+}
+buildPortal(scene);
+buildPortal(nightScene);
+
+// ---------- Night circuit: ghostly reindeer (instead of the rival car) ----------
+const REINDEER_COUNT = 8;
+const REINDEER_RESPAWN = 8;        // seconds before a shot reindeer reappears ahead
+const REINDEER_SLOWDOWN = 0.8;     // hitting one leaves you with 80% of your speed
+const reindeer = [];
+const ghostMat = new THREE.MeshBasicMaterial({ color:0xbfe6ff, transparent:true, opacity:0.5, blending:THREE.AdditiveBlending, depthWrite:false });
+const ghostNoseMat = new THREE.MeshBasicMaterial({ color:0xff5a5a, transparent:true, opacity:0.9, blending:THREE.AdditiveBlending, depthWrite:false });
+function makeReindeer(){
+  const g = new THREE.Group();   // faces +z
+  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), ghostMat);
+  body.scale.set(0.7, 0.75, 1.5); body.position.set(0, 1.7, 0); g.add(body);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.4, 1.1, 8), ghostMat);
+  neck.position.set(0, 2.4, 1.3); neck.rotation.x = 0.7; g.add(neck);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), ghostMat);
+  head.scale.set(0.85, 0.85, 1.3); head.position.set(0, 2.85, 1.85); g.add(head);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), ghostNoseMat);
+  nose.position.set(0, 2.8, 2.3); g.add(nose);
+  for (const s of [-1, 1]){
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 1.3, 5), ghostMat);
+    beam.position.set(s*0.3, 3.45, 1.75); beam.rotation.z = -s*0.5; beam.rotation.x = -0.2; g.add(beam);
+    const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.7, 5), ghostMat);
+    tine.position.set(s*0.65, 3.75, 1.7); tine.rotation.z = s*0.7; g.add(tine);
+    const tine2 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.6, 5), ghostMat);
+    tine2.position.set(s*0.5, 3.4, 2.0); tine2.rotation.x = 0.9; g.add(tine2);
+  }
+  const legs = [];
+  for (const [x, z] of [[-0.35, 1.0], [0.35, 1.0], [-0.35, -1.0], [0.35, -1.0]]){
+    const pivot = new THREE.Group(); pivot.position.set(x, 1.5, z);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.07, 1.5, 6), ghostMat);
+    leg.position.y = -0.75; pivot.add(leg); g.add(pivot); legs.push(pivot);
+  }
+  const tail = new THREE.Mesh(new THREE.SphereGeometry(0.2, 6, 6), ghostMat);
+  tail.position.set(0, 1.95, -1.55); g.add(tail);
+  g.userData.legs = legs;
+  return g;
+}
+for (let i = 0; i < REINDEER_COUNT; i++){
+  const mesh = makeReindeer();
+  mesh.visible = false;
+  nightScene.add(mesh);
+  reindeer.push({ mesh, progress:0, speed:26, offset:0, phase:0, alive:false, respawn:0, hitCooldown:0 });
+}
+function placeReindeer(r, ahead){
+  r.progress = (player.progress + ahead) % 1;
+  r.speed = 22 + Math.random()*14;
+  r.offset = (Math.random()-0.5)*12;
+  r.phase = Math.random()*Math.PI*2;
+  r.alive = true; r.respawn = 0; r.hitCooldown = 0;
+  r.mesh.visible = true;
+}
+function resetReindeer(){
+  reindeer.forEach((r, i) => placeReindeer(r, 0.04 + (i/REINDEER_COUNT)*0.9));
+}
+function updateReindeer(dt){
+  for (const r of reindeer){
+    if (!r.alive){
+      r.respawn -= dt;
+      if (r.respawn <= 0) placeReindeer(r, 0.03 + Math.random()*0.12);
+      continue;
+    }
+    r.hitCooldown = Math.max(0, r.hitCooldown - dt);
+    r.progress += r.speed*dt/totalLen;
+    if (r.progress >= 1) r.progress -= 1;
+    const fi = r.progress*(samples.length-1);
+    const i0 = Math.floor(fi) % N, i1 = (i0+1) % N, f = fi - Math.floor(fi);
+    const a = samples[i0], b = samples[i1];
+    const pos = r.mesh.position.copy(a.p).lerp(b.p, f);
+    const side = a.side.clone().lerp(b.side, f).normalize();
+    pos.addScaledVector(side, r.offset + Math.sin(raceTime*0.6 + r.phase)*2);
+    const tan = a.tan.clone().lerp(b.tan, f).normalize();
+    r.mesh.rotation.y = Math.atan2(tan.x, tan.z);
+    const t = raceTime*9 + r.phase;                 // gallop cycle
+    pos.y += Math.abs(Math.sin(t))*0.5;
+    const legs = r.mesh.userData.legs;
+    legs[0].rotation.x = Math.sin(t)*0.9;
+    legs[1].rotation.x = Math.sin(t + 0.3)*0.9;
+    legs[2].rotation.x = Math.sin(t + 2.4)*0.9;
+    legs[3].rotation.x = Math.sin(t + 2.7)*0.9;
+  }
+}
+function checkReindeerCollisions(){
+  if (player.finished) return;
+  const pp = player.mesh.position;
+  for (const r of reindeer){
+    if (!r.alive || r.hitCooldown > 0) continue;
+    const rp = r.mesh.position;
+    if (Math.abs(pp.y - rp.y) > 3) continue;
+    const dx = pp.x - rp.x, dz = pp.z - rp.z;
+    if (dx*dx + dz*dz < 2.6*2.6){
+      r.hitCooldown = 1.5;
+      player.speed *= REINDEER_SLOWDOWN;
+      player.targetSpeed *= REINDEER_SLOWDOWN;
+      crashSound();
+    }
+  }
+}
+
+// Night copies of the day boost pads: same places, same effect, same pulsing glow.
+for (const p of boostPads) nightScene.add(p.mesh.clone());
+
+// --- night driving state (rail based) ---
+const night = {
+  active:false, progress:portalIdx/N, travel:0, speed:0, targetSpeed:0, steer:0, lateral:0,
+  slip:0, yaw:0, laps:0, drifting:false, driftAmount:0,
+  camAnchor:new THREE.Vector3(), camFwd:new THREE.Vector3(0,0,1)
+};
+
+function placeNightPlayer(dt){
+  const fi = night.progress * NIGHT_SAMPLES;
+  const i0 = ((Math.floor(fi) % NIGHT_SAMPLES) + NIGHT_SAMPLES) % NIGHT_SAMPLES;
+  const i1 = (i0 + 1) % NIGHT_SAMPLES;
+  const f = fi - Math.floor(fi);
+  const a = nightSamples[i0], b = nightSamples[i1];
+  const p = a.p.clone().lerp(b.p, f);
+  const side = a.side.clone().lerp(b.side, f).normalize();
+  p.addScaledVector(side, night.lateral);
+  const tan = a.tan.clone().lerp(b.tan, f).normalize();
+  const trackYaw = Math.atan2(tan.x, tan.z);
+  night.yaw = trackYaw + night.slip;
+  playerRoot.position.copy(p);
+  playerRoot.rotation.order = 'YXZ';
+  playerRoot.rotation.y = night.yaw;
+  const ahead = nightSamples[(i0+7)%NIGHT_SAMPLES].p;
+  const behind = nightSamples[(i0-7+NIGHT_SAMPLES)%NIGHT_SAMPLES].p;
+  const dy = ahead.y - behind.y;
+  const dxz = Math.hypot(ahead.x-behind.x, ahead.z-behind.z) || 1;
+  playerRoot.rotation.x = -Math.atan2(dy, dxz) * (night.speed >= 0 ? 1 : -1);
+}
+
+function updateNightPlayer(dt){
+  if (!night.active) return;
+  const up = keys['arrowup'], down = keys['arrowdown'];
+  const left = keys['arrowleft'], right = keys['arrowright'];
+  const SPEED_RATE = 26;
+  if (up) night.targetSpeed += SPEED_RATE*dt;
+  if (down) night.targetSpeed -= SPEED_RATE*dt;
+  night.targetSpeed = Math.max(-14, Math.min(MAX_SPEED*1.02, night.targetSpeed));
+  if (night.speed < night.targetSpeed) night.speed = Math.min(night.targetSpeed, night.speed + ACCEL*dt);
+  else if (night.speed > night.targetSpeed) night.speed = Math.max(night.targetSpeed, night.speed - BRAKE*dt);
+
+  const steerInput = (left?1:0) - (right?1:0);
+  night.steer += (steerInput - night.steer) * Math.min(1, 10*dt);
+  const speedSign = night.speed < 0 ? -1 : 1;
+  const grip = Math.min(1, Math.abs(night.speed)/10);
+  const wantDrift = keys['shift'] && Math.abs(steerInput) > 0 && Math.abs(night.speed) > 6;
+  night.driftAmount += ((wantDrift ? 1 : 0) - night.driftAmount) * Math.min(1, 7*dt);
+  night.drifting = wantDrift && night.driftAmount > 0.25;
+  const driftMul = 1 + night.driftAmount * 1.6;
+  // LEFT (steer +1) must push the car to its left, which is negative lateral.
+  night.lateral -= night.steer * grip * 8.5 * dt * speedSign * driftMul;
+
+  const latLimit = NIGHT_HALF - 1.8;
+  if (night.lateral > latLimit){
+    night.lateral = latLimit;
+    if (steerInput <= 0) night.lateral -= 3*dt;   // gentle push back toward the centre
+    night.speed *= Math.max(0, 1 - 1.2*dt);       // scrub speed instead of pinning
+  } else if (night.lateral < -latLimit){
+    night.lateral = -latLimit;
+    if (steerInput >= 0) night.lateral += 3*dt;
+    night.speed *= Math.max(0, 1 - 1.2*dt);
+  }
+
+  const slipTarget = night.steer * (0.34 + 0.62*night.driftAmount) * Math.min(1, Math.abs(night.speed)/12) * speedSign;
+  night.slip += (slipTarget - night.slip) * Math.min(1, 7*dt);
+
+  night.progress = ((night.progress + night.speed*dt/nightTotalLen) % 1 + 1) % 1;
+  nightLapUpdate(night.progress);
+  placeNightPlayer(dt);
+}
+
+// lap counting keeps running at night, exactly as on the day circuit
+function nightLapUpdate(prog){
+  let dp = prog - player.prevProgress;
+  if (dp > 0.5) dp -= 1;
+  else if (dp < -0.5) dp += 1;
+  if (Math.abs(dp) > 0.0001) player.dir = dp > 0 ? 1 : -1;
+  player.lapDist += dp;
+  if (Math.abs(player.lapDist) >= 1){
+    const lapTime = raceTime - lapStartTime;
+    if (lapTime > 0.1 && (bestLap === 0 || lapTime < bestLap)) bestLap = lapTime;
+    lapStartTime = raceTime;
+    player.lap++;
+    player.lapDist += player.lapDist > 0 ? -1 : 1;
+    if (player.lap >= totalLaps){ player.finished = true; player.finishTime = raceTime; }
+  }
+  player.prevProgress = prog;
+  player.progress = prog;
+  player.curIdx = Math.round(prog*N) % N;
+}
+
+function updateNightCamera(dt){
+  const yaw = night.yaw;
+  const fwd = new THREE.Vector3(Math.sin(yaw),0,Math.cos(yaw));
+  const a = Math.min(1, dt*6);
+  night.camAnchor.lerp(playerRoot.position, a);
+  night.camFwd.lerp(fwd, a).normalize();
+  nightCamera.position.copy(night.camAnchor).addScaledVector(night.camFwd, -9);
+  nightCamera.position.y = night.camAnchor.y + 4.5;
+  const look = night.camAnchor.clone().addScaledVector(night.camFwd, 3);
+  look.y = night.camAnchor.y + 5.0;
+  nightCamera.up.set(0,1,0);
+  nightCamera.lookAt(look);
+  nightSky.position.copy(nightCamera.position);
+  updateNightLamps();
+}
+
+function updateNightSnow(dt){
+  const arr = nightSnow.geometry.attributes.position.array;
+  const cx = camera.position.x, cz = camera.position.z;
+  for (let i=0;i<NIGHT_SNOW_COUNT;i++){
+    arr[i*3+1] -= nightSnowFall[i]*dt;
+    nightSnowSway[i] += dt*2;
+    arr[i*3]   += Math.sin(nightSnowSway[i])*0.9*dt;
+    arr[i*3+2] += Math.cos(nightSnowSway[i]*0.7)*0.7*dt;
+    if (arr[i*3+1] < -1) arr[i*3+1] = 68;
+    arr[i*3]   = cx + ((arr[i*3]   - cx + 310) % 620 + 620) % 620 - 310;
+    arr[i*3+2] = cz + ((arr[i*3+2] - cz + 260) % 520 + 520) % 520 - 260;
+  }
+  nightSnow.geometry.attributes.position.needsUpdate = true;
+}
+
+function showFlash(text){
+  const msg = document.getElementById('msg');
+  msg.className = '';
+  msg.textContent = text;
+  msg.style.display = 'block';
+  clearTimeout(showFlash._t);
+  const token = showFlash._token = (showFlash._token || 0) + 1;
+  showFlash._t = setTimeout(()=>{
+    if (showFlash._token === token && !paused && state === 'racing' && !player.finished){
+      msg.style.display = 'none';
+      msg.textContent = '';
+    }
+  }, 1600);
+}
+
+// The car, its physics and the camera are exactly the day ones; only the world that is drawn changes.
+function enterNight(){
+  if (inNight) return;
+  inNight = true;
+  try { yeeAudio.pause(); yeeAudio.currentTime = 0; } catch(e){}
+  nightDist = 0; nightDir = player.dir;
+  nightBase = Math.max(0, Math.min(1, playerDist() / totalLaps));
+  portalCooldown = 1;
+  scene.remove(playerRoot);
+  nightScene.add(playerRoot);
+  resetBullets(nightScene);
+  resetReindeer();
+}
+
+function exitNight(){
+  if (!inNight) return;
+  inNight = false;
+  nightDist = 0;
+  portalCooldown = 1;
+  nightScene.remove(playerRoot);
+  scene.add(playerRoot);
+  resetBullets(scene);
+}
+
+// Passing through the ring swaps day <-> night. Driving round it changes nothing.
+function updatePortal(dt){
+  portalCooldown = Math.max(0, portalCooldown - dt);
+  const pulse = 0.3 + 0.18*Math.sin(raceTime*4);
+  for (const fx of portalFx){
+    fx.disc.rotation.z += dt*1.6;
+    fx.glow.material.opacity = pulse;
+    fx.glow.scale.setScalar(1 + 0.04*Math.sin(raceTime*3));
+  }
+  if (state !== 'racing' || paused || player.finished) return;
+  const pos = playerRoot.position;
+  const sd = (pos.x-portalPos.x)*portalSample.tan.x + (pos.z-portalPos.z)*portalSample.tan.z;
+  const prev = portalPrevSd, pp = portalPrevPos.clone();
+  portalPrevSd = sd;
+  portalPrevPos.copy(pos);
+  if (prev === null || portalCooldown > 0) return;
+  if (!((prev < 0 && sd >= 0) || (prev > 0 && sd <= 0))) return;   // did not cross the ring plane this frame
+  if (Math.abs(prev) + Math.abs(sd) > 14) return;                  // a jump, not a drive-through
+  // where the car actually was when it crossed the plane
+  const t = prev / (prev - sd);
+  const cx = pp.x + (pos.x-pp.x)*t, cz = pp.z + (pos.z-pp.z)*t, cy = pp.y + (pos.y-pp.y)*t;
+  const lateral = (cx-portalPos.x)*portalSample.side.x + (cz-portalPos.z)*portalSample.side.z;
+  const h = (cy - portalPos.y) + 1.0 - PORTAL_Y;                    // car centre relative to ring centre
+  if (Math.hypot(lateral, h) < PORTAL_R - 0.55){                    // inside the circle
+    if (inNight) exitNight(); else enterNight();
+  }
+}
+
+window.__nightTest = { THREE, night, player, keys, nightSamples, nightTotalLen, enterNight, exitNight, isNight: ()=>inNight, nightScene, nightCamera, renderer, scene, camera };
+window.__step = (n=1, ms=50)=>{ for (let i=0;i<n;i++){ const t = performance.now(); last = t - ms; loop(t); } return true; };
+
+// Fixed-timestep driving physics: identical handling on day and night at any frame rate.
+const PHYS_DT = 1/60;
+let physAcc = 0;
+function stepPlayer(dt){
+  physAcc = Math.min(physAcc + dt, 0.2);
+  while (physAcc >= PHYS_DT){ updatePlayer(PHYS_DT); physAcc -= PHYS_DT; }
 }
 
 // ---------- Main loop ----------
 let last = performance.now();
 function loop(now){
-  const dt = Math.min(0.05, (now-last)/1000);
+  const dt = Math.min(0.1, (now-last)/1000);
   last = now;
   if (state === 'countdown'){
     updateCamera(dt);
@@ -2421,17 +3323,37 @@ function loop(now){
   } else if (state === 'racing'){
     if (!paused){
       raceTime += dt;
-      updatePlayer(dt);
-      updateAIRival(dt);
-      checkAICollisions(dt);
-      updateBullets(dt);
-      checkBoostPads(dt);
-      updateDriftScore(dt);
-      updateRacePosition();
-      updateCamera(dt);
-      updateParticles(dt);
-      updateIceSnow(dt);
-      updateSplashes(dt);
+      if (inNight){
+        // same physics and camera as the day circuit
+        stepPlayer(dt);
+        checkBoostPads(dt);
+        updateBullets(dt);
+        updateReindeer(dt);
+        checkReindeerCollisions();
+        updateAIRival(dt);
+        updateCamera(dt);
+        nightSky.position.copy(camera.position);
+        nightStarUniforms.uTime.value = raceTime;
+        updateNightLamps();
+        updateNightSnow(dt);
+        updateNightSpray(dt);
+        updateDriftScore(dt);
+        updateRacePosition();
+        updatePortal(dt);
+      } else {
+        stepPlayer(dt);
+        updateAIRival(dt);
+        checkAICollisions(dt);
+        updateBullets(dt);
+        checkBoostPads(dt);
+        updateDriftScore(dt);
+        updateRacePosition();
+        updateCamera(dt);
+        updateParticles(dt);
+        updateIceSnow(dt);
+        updateSplashes(dt);
+        updatePortal(dt);
+      }
       if (player.finished){
         state='finished';
         const msg = document.getElementById('msg');
@@ -2445,14 +3367,40 @@ function loop(now){
   tunnelDark += ((player.curIdx !== undefined && tunnelOf[player.curIdx % N] >= 0 ? 1 : 0) - tunnelDark) * Math.min(1, dt*4);
   if (waterTex) waterTex.offset.y += dt*0.03;
   applyEnvironment();
-  renderer.render(scene, camera);
+  syncNightHeadLight();
+  renderPortalView(dt);
+  if (inNight) renderer.render(nightScene, camera);
+  else renderer.render(scene, camera);
   updateAudio();
   updateHUD();
   drawMinimap();
   requestAnimationFrame(loop);
 }
+// Compile every material of both worlds now (also the variants used for the wormhole window),
+// so no shader has to be built while you drive through the ring.
+function warmUpShaders(){
+  try {
+    syncNightHeadLight();
+    nightSky.position.copy(camera.position);
+    const culled = [];
+    for (const w of [scene, nightScene]) w.traverse(o => { if (o.frustumCulled){ culled.push(o); o.frustumCulled = false; } });
+    for (const fx of portalFx) fx.disc.visible = false;
+    renderer.compile(scene, camera);
+    renderer.compile(nightScene, camera);
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(portalRT);
+    renderer.render(scene, camera);
+    renderer.render(nightScene, camera);
+    renderer.setRenderTarget(prev);
+    renderer.render(nightScene, camera);
+    renderer.render(scene, camera);
+    for (const o of culled) o.frustumCulled = true;
+    for (const fx of portalFx) fx.disc.visible = true;
+  } catch(e){ console.warn('shader warm-up skipped', e); }
+}
 refreshLapUI();
 applyEnvironment();
+warmUpShaders();
 requestAnimationFrame(loop);
 
 // ---------- Start ----------
@@ -2489,15 +3437,19 @@ document.getElementById('helpBtn').addEventListener('click', openHelp);
 document.getElementById('helpClose').addEventListener('click', closeHelp);
 
 // ---------- Audio ----------
-let audioCtx=null, engineOsc=null, engineOsc2=null, engineGain=null;
+let audioCtx=null, engineOsc=null, engineOsc2=null, engineGain=null, masterGain=null;
 let skidSource=null, skidFilter=null, skidGain=null;
+const MASTER_VOLUME = 0.4;
 function initAudio(){
   try {
     if (!audioCtx){
       audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = MASTER_VOLUME;
+      masterGain.connect(audioCtx.destination);
       engineGain = audioCtx.createGain();
       engineGain.gain.value = 0;
-      engineGain.connect(audioCtx.destination);
+      engineGain.connect(masterGain);
 
       engineOsc = audioCtx.createOscillator();
       engineOsc.type='sawtooth';
@@ -2527,7 +3479,7 @@ function initAudio(){
       skidFilter.Q.value = 0.9;
       skidGain = audioCtx.createGain();
       skidGain.gain.value = 0;
-      skidSource.connect(skidFilter).connect(skidGain).connect(audioCtx.destination);
+      skidSource.connect(skidFilter).connect(skidGain).connect(masterGain);
       skidSource.start();
     }
     if (audioCtx.state === 'suspended') audioCtx.resume();
@@ -2545,14 +3497,15 @@ function beep(freq, dur){
   g.gain.exponentialRampToValueAtTime(0.3, t + 0.02);
   g.gain.setValueAtTime(0.3, t + Math.max(0.02, dur - 0.03));
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g).connect(audioCtx.destination);
+  o.connect(g).connect(masterGain);
   o.start(t);
   o.stop(t + dur + 0.02);
 }
 const yeeAudio = new Audio('yeehaa.mp3');
-yeeAudio.volume = 1;
+yeeAudio.volume = 0.225;
 yeeAudio.preload = 'auto';
 function yeeHaw(){
+  if (inNight) return;            // no yee-haa on the night circuit
   yeeAudio.currentTime = 0;
   const p = yeeAudio.play();
   if (p && p.catch) p.catch(()=>{});
@@ -2569,7 +3522,7 @@ function crashSound(){
   o.frequency.exponentialRampToValueAtTime(45, t + 0.16);
   g.gain.setValueAtTime(0.45, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-  o.connect(g).connect(audioCtx.destination);
+  o.connect(g).connect(masterGain);
   o.start(t); o.stop(t + 0.24);
   // short filtered noise burst
   const len = Math.floor(audioCtx.sampleRate * 0.12);
@@ -2580,7 +3533,7 @@ function crashSound(){
   const bp = audioCtx.createBiquadFilter(); bp.type = 'bandpass';
   bp.frequency.value = 1000; bp.Q.value = 0.7;
   const ng = audioCtx.createGain(); ng.gain.value = 0.5;
-  src.connect(bp).connect(ng).connect(audioCtx.destination);
+  src.connect(bp).connect(ng).connect(masterGain);
   src.start(t);
 }
 function shootSound(){
@@ -2594,7 +3547,7 @@ function shootSound(){
   o.frequency.exponentialRampToValueAtTime(260, t + 0.09);
   g.gain.setValueAtTime(0.12, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
-  o.connect(g).connect(audioCtx.destination);
+  o.connect(g).connect(masterGain);
   o.start(t); o.stop(t + 0.11);
 }
 function explodeSound(){
@@ -2608,7 +3561,7 @@ function explodeSound(){
   o.frequency.exponentialRampToValueAtTime(30, t + 0.5);
   g.gain.setValueAtTime(0.5, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-  o.connect(g).connect(audioCtx.destination);
+  o.connect(g).connect(masterGain);
   o.start(t); o.stop(t + 0.62);
   const len = Math.floor(audioCtx.sampleRate * 0.4);
   const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
@@ -2617,22 +3570,23 @@ function explodeSound(){
   const src = audioCtx.createBufferSource(); src.buffer = buf;
   const lp = audioCtx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value = 1400;
   const ng = audioCtx.createGain(); ng.gain.value = 0.6;
-  src.connect(lp).connect(ng).connect(audioCtx.destination);
+  src.connect(lp).connect(ng).connect(masterGain);
   src.start(t);
 }
 function updateAudio(){
   if (!audioCtx || !engineOsc) return;
   const engineOn = state === 'racing' && !paused && !player.finished;
-  const sp = engineOn ? Math.min(1, Math.abs(player.speed)/HUD_MAX_SPEED) : 0;
+  const curSpeed = player.speed;
+  const sp = engineOn ? Math.min(1, Math.abs(curSpeed)/HUD_MAX_SPEED) : 0;
   const f = 30 + sp*110;
   const now = audioCtx.currentTime;
   engineOsc.frequency.setTargetAtTime(f, now, 0.05);
   engineOsc2.frequency.setTargetAtTime(f*1.5, now, 0.05);
   engineGain.gain.setTargetAtTime(engineOn ? 0.03 + sp*0.16 : 0, now, 0.03);
   if (skidGain && skidFilter){
-    const drifting = engineOn && player.drifting && Math.abs(player.speed) > 4;
+    const drifting = engineOn && player.drifting && Math.abs(curSpeed) > 4;
     const driftAmt = drifting ? Math.max(0.2, player.driftAmount || 0) : 0;
-    const skidLevel = drifting ? 0.13 * driftAmt * Math.min(1, Math.abs(player.speed)/18) : 0;
+    const skidLevel = drifting ? 0.13 * driftAmt * Math.min(1, Math.abs(curSpeed)/18) : 0;
     skidGain.gain.setTargetAtTime(skidLevel, now, 0.04);
     skidFilter.frequency.setTargetAtTime(1200 + driftAmt*1600, now, 0.05);
   }
