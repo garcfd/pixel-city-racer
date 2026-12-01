@@ -16,10 +16,14 @@
   #gameCanvas { image-rendering: pixelated; image-rendering: crisp-edges; width:100%; height:100%; object-fit:contain; }
   #hud { position:fixed; top:10px; left:10px; color:#aaa; text-shadow:2px 2px 0 #000; font-size:10px; line-height:1.6; pointer-events:none; z-index:5; }
   #hud .row { margin-bottom:4px; }
-  #minimap { position:fixed; top:170px; left:10px; border:2px solid #aaa; image-rendering:pixelated; background:rgba(0,0,0,0.6); z-index:5; width:150px; height:150px; }
+  /* only the lap timer stays in the top-left corner */
+  #hud #speed, #hud #lap, #hud #pos, #hud #best, #hud #drift, #hud #objective, #hud #zone { display:none; }
+  #minimap { position:fixed; top:44px; left:10px; border:2px solid #aaa; image-rendering:pixelated; background:rgba(0,0,0,0.6); z-index:5; width:150px; height:150px; }
   #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); color:#aaa; z-index:10; text-align:center; gap:12px; }
   #overlay h1 { font-size:24px; color:#2f80ed; }
+  #startMapWrap { position:relative; display:inline-block; line-height:0; }
   #startMap { width:480px; height:300px; border:2px solid #aaa; image-rendering:pixelated; background:#050510; }
+  #startMapMark { position:absolute; left:2px; top:2px; width:480px; height:300px; pointer-events:none; }
   #overlay p { font-size:10px; line-height:1.8; max-width:600px; color:#bfefff; }
   #overlay button { padding:10px 20px; font-family:inherit; font-size:10px; background:#ff3333; color:#aaa; border:2px solid #aaa; cursor:pointer; }
   #overlay button:hover { background:#ff6666; }
@@ -71,6 +75,7 @@
 <div id="hud">
   <div class="row" id="speed">SPEED 0</div>
   <div class="row" id="lap">LAP 1/1</div>
+  <div class="row" id="alt">ALT 0 m</div>
   <div class="row" id="time">TIME 0.000</div>
   <div class="row" id="pos">POS 1/10</div>
   <div class="row" id="best">BEST --</div>
@@ -115,7 +120,10 @@
 </div>
 <div id="overlay">
   <h1>PIXEL CITY RACER</h1>
-  <img id="startMap" src="circuit-map.png?v=2" width="480" height="300" alt="Circuit map">
+  <div id="startMapWrap">
+    <img id="startMap" src="circuit.png" width="480" height="300" alt="Circuit map">
+    <canvas id="startMapMark" width="480" height="300"></canvas>
+  </div>
   <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br>A/Z = steering sensitivity up/down<br>use number keys to select 1-9 laps.</p>
   <div id="carPick">
     <div id="carChoices">
@@ -1059,6 +1067,66 @@ const BOOST_PROGRESSES = [0.12, 0.33, 0.77];
   scene.add(group);
 }
 
+// ---------- Direction chevrons ----------
+// One large arrow painted flat on the road every 100 m, pointing the way round
+// the circuit (increasing sample index). Built as one geometry so both the day
+// and night worlds can show exactly the same markers.
+const CHEV_SPACING = 200;   // metres between arrows
+const chevronGeo = (()=>{
+  const positions = [], uvs = [];
+  const tipL = 1.3, backL = 1.4, halfW = 1.8, thick = 0.7, lift = 0.09;
+  // one arm of the chevron: a thick quad from the tip to a back corner
+  const arm = (s, si, p0, p1)=>{
+    let da = p1[0]-p0[0], db = p1[1]-p0[1];
+    const len = Math.hypot(da, db) || 1; da /= len; db /= len;
+    const na = -db*thick/2, nb = da*thick/2;          // perpendicular in the road plane
+    const q = [
+      [p0[0]+na, p0[1]+nb], [p0[0]-na, p0[1]-nb],
+      [p1[0]-na, p1[1]-nb], [p1[0]+na, p1[1]+nb]
+    ];
+    for (const [a,b] of [q[0],q[1],q[2], q[0],q[2],q[3]]){
+      const x = s.p.x + s.tan.x*a + s.side.x*b;
+      const z = s.p.z + s.tan.z*a + s.side.z*b;
+      positions.push(x, elevationAt({x,z}, si) + lift, z);
+      uvs.push(0, 0);
+    }
+  };
+  let next = CHEV_SPACING;                            // none on the start line itself
+  for (let i=1;i<N;i++){
+    if (cumDist[i] < next) continue;
+    next = cumDist[i] + CHEV_SPACING;
+    if (boostPads.some(p=>Math.abs(cumDist[i]-cumDist[p.idx]) < 15)) continue;  // clear of boost pads
+    const s = samples[i];
+    const tip = [tipL, 0], bl = [-backL, halfW], br = [-backL, -halfW];
+    arm(s, i, tip, bl);
+    arm(s, i, tip, br);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.computeVertexNormals();
+  return g;
+})();
+// A chevron uses exactly the same shader path as the road's centre dashes:
+// a lit albedo plus an emissive mask, both fed by a solid patch of the same
+// colour that the road canvas paints the dashes with.  So it reacts to the
+// scene lighting identically and is the same colour, not just a similar hex.
+function dashChevronMaterial(hex, emissiveIntensity){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+  const cx = cv.getContext('2d'); cx.fillStyle = hex; cx.fillRect(0, 0, 1, 1);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.magFilter = tex.minFilter = THREE.NearestFilter;
+  return new THREE.MeshLambertMaterial({
+    map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+}
+{
+  const mesh = new THREE.Mesh(chevronGeo, dashChevronMaterial('#ffcc00', 0.2));
+  mesh.renderOrder = 2;
+  scene.add(mesh);
+}
+
 // ---------- Car ----------
 function makeCar(color) {
   const g = new THREE.Group();
@@ -1399,6 +1467,48 @@ const playerRoot = new THREE.Group();
 const playerModelHolder = new THREE.Group();
 playerRoot.add(playerModelHolder);
 scene.add(playerRoot);
+
+// --- flight wings: short wings that pop out while gliding ---
+const flightWings = new THREE.Group();
+{
+  const wingMat = new THREE.MeshLambertMaterial({ color:0xd7e2f0, emissive:0x16202e });
+  const tipMat  = new THREE.MeshLambertMaterial({ color:0xff5544, emissive:0x300906 });
+  for (const s of [-1, 1]){
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.09, 0.62), wingMat);
+    wing.position.set(s*1.75, 0.62, -0.25);
+    wing.rotation.z = s*0.06;                 // slight dihedral
+    flightWings.add(wing);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.52), tipMat);
+    tip.position.set(s*2.62, 0.72, -0.25);
+    tip.rotation.z = s*0.06;
+    flightWings.add(tip);
+  }
+  flightWings.visible = false;
+  playerRoot.add(flightWings);
+}
+
+// --- headlights: two lamps on the nose, shown only on the night circuit ---
+const carHeadLamps = new THREE.Group();
+{
+  // one amber headlight: a single bulb and one soft beam
+  const lampMat = new THREE.MeshBasicMaterial({ color:0xffb84d });
+  const beamMat = new THREE.MeshBasicMaterial({
+    color:0xffb347, transparent:true, opacity:0.07,
+    blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide
+  });
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), lampMat);
+  lamp.position.set(0, 0.72, 2.34);
+  carHeadLamps.add(lamp);
+  const beamH = 14, beamR = 2.2;
+  const bg = new THREE.ConeGeometry(beamR, beamH, 20, 1, true);
+  bg.translate(0, -beamH/2, 0);             // apex at the lamp, base ahead
+  const beam = new THREE.Mesh(bg, beamMat);
+  beam.position.copy(lamp.position);
+  beam.rotation.x = -Math.PI/2 + 0.12;      // forward and slightly at the road
+  carHeadLamps.add(beam);
+  carHeadLamps.visible = false;
+  playerRoot.add(carHeadLamps);
+}
 const CAR_MODELS = { racer: makeCar(0xff3333), sleigh: makeSleigh() };
 let currentCarKey = 'racer';
 function setPlayerModel(key){
@@ -1432,7 +1542,7 @@ for (let i=0;i<aiColors.length;i++){
 }
 
 // player state
-const player = { mesh: playerRoot, progress: 0.005, speed: 0, targetSpeed: 0, yaw: 0, moveYaw: 0, slip: 0, driftAmount: 0, steerAngle: 0, lap: 0, prevProgress: 0.005, lapDist:0, dir:1, finished:false, finishTime:0, edge:0, onWhiteLine:false, bridgeTilt:0, airTime:0, airDuration:0, hop:0 };
+const player = { mesh: playerRoot, progress: 0.005, speed: 0, targetSpeed: 0, yaw: 0, moveYaw: 0, slip: 0, driftAmount: 0, steerAngle: 0, lap: 0, prevProgress: 0.005, lapDist:0, dir:1, finished:false, finishTime:0, edge:0, onWhiteLine:false, bridgeTilt:0, airTime:0, airDuration:0, hop:0, gliding:false, glide:0, glideY:0, glideBase:0, glideArmed:false, bank:0, flightPitch:0, wingT:0, dead:false };
 const START_PROGRESS = 0.005;
 function playerDist(){
   return player.dir < 0 ? player.lap + START_PROGRESS - player.progress
@@ -1815,6 +1925,30 @@ function resetBullets(world){
   bulletCooldown = 0;
 }
 
+// A glide that comes down off the asphalt is fatal: explode, then game over.
+function crashPlayer(){
+  if (player.dead) return;
+  player.dead = true;
+  player.speed = 0; player.targetSpeed = 0;
+  player.gliding = false; player.glide = 0; player.glideArmed = false;
+  player.airTime = 0; player.hop = 0; player.edge = 0;
+  const p = player.mesh.position.clone();
+  p.y = terrainHeight(p.x, p.z) + 1.2;
+  for (let i=0;i<3;i++) spawnExplosion(p);
+  crashSound();
+  player.mesh.visible = false;
+  showFlash('WRECKED');
+  setTimeout(()=>{
+    if (state !== 'racing') return;
+    state = 'finished';
+    const msg = document.getElementById('msg');
+    msg.className = '';
+    msg.style.display = 'block';
+    msg.textContent = 'GAME OVER';
+    setTimeout(returnToMenu, 2600);
+  }, 1600);
+}
+
 // ---------- Input ----------
 const keys = {};
 let gasOn = false, brakeOn = false;
@@ -1858,6 +1992,7 @@ const FRICTION = 12;
 const TURN_SPEED = 0.9;
 const SLOPE_K = 45; // how strongly hills slow you down / speed you up
 const HOP_TIME = 1.0, HOP_HEIGHT = 3.2;   // brief airborne pop over a fast bridge
+const GLIDE_HEIGHT = 100;                  // night-only glide ceiling above the circuit
 function atBridgeApex(i){
   for (const x of crossings) if (cdist(i, x.iu) <= 2) return true;
   for (const b of bridges) if (cdist(i, b.ic) <= 2) return true;
@@ -1874,6 +2009,7 @@ const EDGE_HYSTERESIS = 0.04;                           // keeps contact state s
 
 function updatePlayer(dt){
   if (player.finished) return;
+  if (player.dead) return;
   if (player.lap >= totalLaps && nightCompleted){ player.finished=true; player.finishTime=raceTime; return; }
   boostTime = Math.max(0, boostTime - dt);
   manualBoostTime = Math.max(0, manualBoostTime - dt);
@@ -1884,13 +2020,26 @@ function updatePlayer(dt){
   const down = keys['arrowdown'];
   const left = keys['arrowleft'];
   const right = keys['arrowright'];
+  // Night-only glide: DOWN after a 300 km/h bridge take-off starts it and climbs.
+  // Once in flight, UP dives and lands, DOWN climbs, and with neither the car holds altitude.
+  if (!player.gliding && inNight && down && player.glideArmed && player.airTime > 0){
+    player.gliding = true;
+    // freeze the current world height: the glide is then measured against the
+    // sky, not against whatever the road below happens to be doing
+    player.glideY = player.mesh.position.y;
+    player.glideBase = elevationAt(player.mesh.position, player.curIdx || 0);
+  }
+  if (player.gliding) player.airTime = Math.max(player.airTime, 0.05);   // stay airborne
   gasOn = up; brakeOn = down;
-  // up/down linearly adjust the target speed; car approaches it linearly
+  // up/down linearly adjust the target speed; car approaches it linearly.
+  // In flight they control altitude instead, so they never change the speed.
   const SPEED_RATE = 28;
-  if (up && !(player.edge > 0.05 && player.speed > 8)) player.targetSpeed += SPEED_RATE*dt;   // no throttle build-up while scraping the edge
-  if (down) player.targetSpeed -= SPEED_RATE*dt;
+  if (up && !player.gliding && !(player.edge > 0.05 && player.speed > 8)) player.targetSpeed += SPEED_RATE*dt;   // no throttle build-up while scraping the edge
+  if (down && !player.gliding) player.targetSpeed -= SPEED_RATE*dt;
+  if (player.gliding) player.targetSpeed = Math.max(player.targetSpeed, player.speed);   // glide holds its speed
   player.targetSpeed = Math.max(-18, Math.min(speedCap, player.targetSpeed));
-  const effTarget = player.targetSpeed - (player.grade||0)*SLOPE_K*Math.max(0, Math.min(1, player.targetSpeed/10));
+  let effTarget = player.targetSpeed - (player.grade||0)*SLOPE_K*Math.max(0, Math.min(1, player.targetSpeed/10));
+  if (player.gliding) effTarget = Math.max(effTarget, player.speed);   // glide holds its speed
   if (!(player.edge > 0.05 && player.speed > 8)){   // while scraping the edge only the edge penalty changes the speed
     if (player.speed < effTarget) player.speed = Math.min(effTarget, player.speed + ACCEL*dt);
     else if (player.speed > effTarget) player.speed = Math.max(effTarget, player.speed - BRAKE*dt);
@@ -1948,7 +2097,9 @@ function updatePlayer(dt){
   // track edges: the penalty starts only when the angled car body reaches the
   // asphalt boundary; touching the white stripe is visual-only (camera judder).
   const info = nearestSample(player.mesh.position, player.curIdx);
-  {
+  // While gliding (or still descending) the car is free of the road edge, so it
+  // can fly off the circuit. Where it comes down decides the outcome.
+  if (!player.gliding && (player.glide || 0) <= 0){
     const sd = info.sample.side, pp = player.mesh.position;
     const lat = (pp.x-info.sample.p.x)*sd.x + (pp.z-info.sample.p.z)*sd.z, alat = Math.abs(lat);
 
@@ -1997,19 +2148,62 @@ function updatePlayer(dt){
   const ei = elevInfo.index;
   const onBridge = bridgeOf[ei] >= 0 || deckOf[(ei-5+N)%N] || deckOf[ei] || deckOf[(ei+5)%N];
   const atApex = atBridgeApex(ei);
-  if (atApex && !bridgeApexPrev && !player.finished && Math.abs(player.speed)*3.6 >= 249){
-    if (Math.abs(player.speed)*3.6 >= 299) yeeHaw();   // only at the 300 km/h top speed
+  if (atApex && !bridgeApexPrev && !player.finished && !player.gliding && Math.abs(player.speed)*3.6 >= 249){
+    const topSpeed = Math.abs(player.speed)*3.6 >= 299;
+    if (topSpeed) yeeHaw();   // only at the 300 km/h top speed
     player.airTime = HOP_TIME;
     player.airDuration = HOP_TIME;
+    // the night glide only arms if the car crossed the bridge at 300 km/h
+    player.glideArmed = inNight && topSpeed;
   }
   bridgeApexPrev = atApex;
   const pp = player.mesh.position;
   const groundY = elevationAt(pp, ei);
   const hopPhase = player.airTime > 0 ? 1 - player.airTime/(player.airDuration || HOP_TIME) : 0;
-  player.hop = player.airTime > 0 ? Math.sin(hopPhase*Math.PI)*HOP_HEIGHT : 0;
-  player.mesh.position.y = groundY + player.hop;
+  const hopArc = player.airTime > 0 ? Math.sin(hopPhase*Math.PI)*HOP_HEIGHT : 0;
+  // night glide altitude: DOWN climbs, UP dives, neither holds level flight.
+  // The height is absolute (world Y), so rising or falling road underneath never
+  // makes the car bob: it only starts sinking when UP is pressed.
+  let landed = false;
+  if (player.gliding){
+    if (up) player.glideY -= 16*dt;
+    else if (down) player.glideY = Math.min(player.glideBase + GLIDE_HEIGHT, player.glideY + 12*dt);
+    if (up && player.glideY <= groundY){
+      player.glideY = groundY;
+      landed = true;
+      player.gliding = false;
+      player.airTime = 0;
+    }
+  }
+  player.glide = player.gliding ? Math.max(0, player.glideY - groundY) : 0;
+  player.hop = landed ? 0 : Math.max(hopArc, player.glide);
+  if (!player.gliding && player.airTime <= 0) player.glideArmed = false;
+  // touchdown after a glide: on the asphalt is fine, off it is a fatal crash
+  if (landed){
+    player.glideArmed = false;
+    // Judge the landing against the nearest road in ANY direction, not just the
+    // section the car took off from: a glide can come down on another stretch.
+    const lp = player.mesh.position;
+    let bi = 0, bd = Infinity;
+    for (let i=0;i<N;i++){
+      const dx = lp.x-samples[i].p.x, dz = lp.z-samples[i].p.z;
+      const d = dx*dx+dz*dz;
+      if (d < bd){ bd = d; bi = i; }
+    }
+    const s = samples[bi];
+    const lat = Math.abs((lp.x-s.p.x)*s.side.x + (lp.z-s.p.z)*s.side.z);
+    // the car is only wrecked when its whole body is past the asphalt edge
+    const tYaw = Math.atan2(s.tan.x, s.tan.z);
+    let yd = player.yaw - tYaw; yd = Math.atan2(Math.sin(yd), Math.cos(yd));
+    const reach = CAR_HALF_WIDTH*Math.abs(Math.cos(yd)) + CAR_HALF_LENGTH*Math.abs(Math.sin(yd));
+    if (lat - reach > TRACK_HALF){ crashPlayer(); return; }
+  }
+  // in flight the mesh keeps the absolute glide height, so nothing under the
+  // car (bridge decks, hill crown) can ever nudge it up or down
+  player.mesh.position.y = player.gliding ? player.glideY : groundY + player.hop;
   // while airborne off a bridge, twist the car to line up with the road for landing
-  if (player.airTime > 0){
+  // (not while gliding: there the player steers freely, so the glide can leave the circuit)
+  if (player.airTime > 0 && !player.gliding){
     const tanAir = elevInfo.sample.tan;
     const trackYawAir = Math.atan2(tanAir.x, tanAir.z);
     const travelYawAir = player.moveYaw + (player.speed < 0 ? Math.PI : 0);
@@ -2026,9 +2220,26 @@ function updatePlayer(dt){
   const behind = samples[(ei - 4 + samples.length) % samples.length];
   const dy = ahead.p.y - behind.p.y;
   const dxz = Math.hypot(ahead.p.x - behind.p.x, ahead.p.z - behind.p.z) || 1;
+  // wings slide out while gliding and fold away once back on the road
+  player.wingT += ((player.gliding ? 1 : 0) - player.wingT) * Math.min(1, 8*dt);
+  flightWings.visible = player.wingT > 0.02;
+  flightWings.scale.set(Math.max(0.001, player.wingT), 1, 1);
   player.mesh.rotation.order = 'YXZ';
   player.bridgeTilt += ((onBridge ? 1 : 0) - player.bridgeTilt) * Math.min(1, dt*5);
-  player.mesh.rotation.x = -Math.atan2(dy, dxz) - 0.07*player.bridgeTilt - player.hop*0.06;
+  if (player.gliding || player.glide > 0){
+    // in flight: bank into the turn and pitch with the climb / dive
+    const bankTarget = player.gliding ? -player.steerAngle * 0.45 : 0;
+    player.bank += (bankTarget - player.bank) * Math.min(1, 7*dt);
+    const pitchTarget = player.gliding ? (up ? 0.24 : down ? -0.22 : 0) : 0;
+    player.flightPitch += (pitchTarget - player.flightPitch) * Math.min(1, 6*dt);
+    player.mesh.rotation.x = player.flightPitch;
+    player.mesh.rotation.z = player.bank;
+  } else {
+    player.bank += (0 - player.bank) * Math.min(1, 7*dt);
+    player.flightPitch += (0 - player.flightPitch) * Math.min(1, 6*dt);
+    player.mesh.rotation.x = -Math.atan2(dy, dxz) - 0.07*player.bridgeTilt - Math.min(player.hop, HOP_HEIGHT)*0.06;
+    player.mesh.rotation.z = player.bank;
+  }
   // grade in the direction of travel (+ = uphill)
   const tanS = elevInfo.sample.tan;
   const along = Math.sin(player.moveYaw)*tanS.x + Math.cos(player.moveYaw)*tanS.z;
@@ -2158,6 +2369,10 @@ function updateCamera(dt){
   const fwd = new THREE.Vector3(Math.sin(yaw),0,Math.cos(yaw));
   const a = Math.min(1, dt*6);
   camAnchor.lerp(car.position, a);
+  // while gliding the camera's height follows the car exactly: with the usual
+  // lag the camera catches up after a climb (car appears to drop) or after a
+  // dive (car appears to rise), which made the flight feel jerky
+  if (player.gliding || player.glide > 0) camAnchor.y = car.position.y;
   camFwd.lerp(fwd, a).normalize();
   // camera and look target share the same smoothed anchor, so the car's screen height stays steady
   camera.position.copy(camAnchor).addScaledVector(camFwd, -9);
@@ -2252,8 +2467,8 @@ function triggerManualBoost(){
   const sign = player.speed < 0 ? -1 : 1;
   player.speed = sign * Math.min(Math.abs(player.speed) * 1.2, MAX_SPEED * 1.2);
   player.targetSpeed = player.speed;
-  manualBoostTime = 2.0;
-  manualBoostCooldown = 3;
+  manualBoostTime = 5.0;
+  manualBoostCooldown = 10;   // 5 s boost + 5 s cooldown after it ends
   boostFlash = 1.2;
 }
 
@@ -2309,7 +2524,7 @@ function restart(){
     portalCooldown = 2;
   }
   portalPrevSd = null;
-  player.progress = 0.005; player.prevProgress=0.005; player.speed=0; player.targetSpeed=0; player.yaw=0; player.moveYaw=0; player.slip=0; player.driftAmount=0; player.steerAngle=0; player.lap=0; player.lapDist=0; player.dir=1; player.finished=false; player.finishTime=0; player.curIdx=undefined; player.edge=0; player.onWhiteLine=false; player.bridgeTilt=0; player.airTime=0; player.airDuration=0; player.hop=0;
+  player.progress = 0.005; player.prevProgress=0.005; player.speed=0; player.targetSpeed=0; player.yaw=0; player.moveYaw=0; player.slip=0; player.driftAmount=0; player.steerAngle=0; player.lap=0; player.lapDist=0; player.dir=1; player.finished=false; player.finishTime=0; player.curIdx=undefined; player.edge=0; player.onWhiteLine=false; player.bridgeTilt=0; player.airTime=0; player.airDuration=0; player.hop=0; player.gliding=false; player.glide=0; player.glideY=0; player.glideBase=0; player.glideArmed=false; player.bank=0; player.flightPitch=0; player.wingT=0; player.dead=false; player.mesh.visible=true;
   placeAtProgress(player, 0.005, 0);
   placeAIAhead();
   aiBumpCooldown = 0;
@@ -2354,6 +2569,30 @@ function returnToMenu(){
 }
 
 // ---------- Minimap ----------
+// a small gold star marks the Christmas tree hidden in the middle of the circuit
+function starPath(ctx, x, y, r){
+  ctx.beginPath();
+  for (let i=0;i<10;i++){
+    const rr = i%2 ? r*0.45 : r;
+    const a = -Math.PI/2 + i*Math.PI/5;
+    const px = x + Math.cos(a)*rr, py = y + Math.sin(a)*rr;
+    if (i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+  }
+  ctx.closePath();
+}
+function drawTreeMark(ctx, x, y, r){
+  ctx.save();
+  ctx.shadowColor = '#ffd75e';
+  ctx.shadowBlur = r*1.8;
+  starPath(ctx, x, y, r);
+  ctx.fillStyle = '#ffe27a';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#fff6c9';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
 function drawNightMinimap(){
   const minimap = document.getElementById('minimap');
   if (!minimap) return;
@@ -2382,6 +2621,9 @@ function drawNightMinimap(){
   const sf = toM(nightSamples[0].p);
   mctx.fillStyle='#ffcc00';
   mctx.fillRect(sf.x-3, sf.y-3, 6, 6);
+  // Christmas tree, out in the middle of the infield
+  const tmN = toM(TREE_CENTRE);
+  drawTreeMark(mctx, tmN.x, tmN.y, 4.5);
   // player arrow
   const pm = toM(playerRoot.position);
   const dx = Math.sin(night.yaw), dy = Math.cos(night.yaw);
@@ -2480,6 +2722,7 @@ function refreshLapUI(){
 function updateHUD(){
   refreshLapUI();
   const hudSpeed = player.speed;
+  document.getElementById('alt').textContent = 'ALT ' + Math.round(player.mesh.position.y) + ' m';
   document.getElementById('time').textContent = 'TIME ' + raceTime.toFixed(3);
   document.getElementById('pos').textContent = 'POS ' + racePosition + '/' + (aiCars.length+1);
   document.getElementById('best').textContent = 'BEST ' + (bestLap ? bestLap.toFixed(3) : '--');
@@ -2518,15 +2761,18 @@ const nightCamera = new THREE.PerspectiveCamera(60, INTERNAL_W/INTERNAL_H, 0.1, 
 nightScene.background = new THREE.Color(0x050a18);
 nightScene.fog = new THREE.Fog(0x0a1226, 90, 520);
 // the night world's own permanent headlight, kept in step with the car every frame
-const headLightNight = new THREE.SpotLight(0xffffcc, 2.6, 120, Math.PI/4, 0.4);
+// decay 0 is essential: with the default physical decay this light was so weak
+// on the ground ahead that the beam was invisible.
+const headLightNight = new THREE.SpotLight(0xffc070, 2.2, 150, Math.PI/3.6, 0.4, 0);
 headLightNight.target = new THREE.Object3D();
 nightScene.add(headLightNight);
 nightScene.add(headLightNight.target);
 const _hlTmp = new THREE.Vector3();
 function syncNightHeadLight(){
   playerRoot.updateMatrixWorld(true);
-  _hlTmp.set(0, 1.5, 0); playerRoot.localToWorld(_hlTmp); headLightNight.position.copy(_hlTmp);
-  _hlTmp.set(0, 0, 5);   playerRoot.localToWorld(_hlTmp); headLightNight.target.position.copy(_hlTmp);
+  _hlTmp.set(0, 0.9, 2.3); playerRoot.localToWorld(_hlTmp); headLightNight.position.copy(_hlTmp);
+  _hlTmp.set(0, 0.2, 24);  playerRoot.localToWorld(_hlTmp); headLightNight.target.position.copy(_hlTmp);
+  carHeadLamps.visible = inNight;
 }
 
 const NS_MUL = 4;                       // night road is sampled 4x finer than the day road
@@ -2640,6 +2886,194 @@ nightScene.add(nightFill);
   nightScene.add(ground);
 }
 
+// --- Christmas tree hidden in the middle of the circuit ---
+// It lives only in the night scene and only in the infield, so the one way to
+// find it is to take off over a bridge and fly over the middle of the track.
+const TREE_CENTRE = (()=>{
+  let minX=Infinity, maxX=-Infinity, minZ=Infinity, maxZ=-Infinity;
+  for (const s of samples){
+    minX=Math.min(minX,s.p.x); maxX=Math.max(maxX,s.p.x);
+    minZ=Math.min(minZ,s.p.z); maxZ=Math.max(maxZ,s.p.z);
+  }
+  // point-in-polygon on the circuit outline
+  const inside = (x,z)=>{
+    let c = false;
+    for (let i=0,j=samples.length-1;i<samples.length;j=i++){
+      const a=samples[i].p, b=samples[j].p;
+      if (((a.z>z)!==(b.z>z)) && (x < (b.x-a.x)*(z-a.z)/(b.z-a.z)+a.x)) c=!c;
+    }
+    return c;
+  };
+  // the interior point furthest from the road is the true centre of the circuit
+  let best={ x:(minX+maxX)/2, z:(minZ+maxZ)/2 }, bestD=-1;
+  const G=40;
+  for (let ix=0; ix<=G; ix++){
+    for (let iz=0; iz<=G; iz++){
+      const x = minX+(maxX-minX)*ix/G, z = minZ+(maxZ-minZ)*iz/G;
+      if (!inside(x,z)) continue;
+      let d = Infinity;
+      for (let i=0;i<nightSamples.length;i+=2){
+        const dx=x-nightSamples[i].p.x, dz=z-nightSamples[i].p.z;
+        const d2=dx*dx+dz*dz; if (d2<d) d=d2;
+      }
+      d = Math.sqrt(d);
+      if (d>bestD){ bestD=d; best={x,z}; }
+    }
+  }
+  return { x:best.x, z:best.z, clearance:bestD };
+})();
+
+const nightTree = new THREE.Group();
+{
+  // shrink a little if the infield is tight, so the branches never touch the road
+  const treeScale = Math.max(0.55, Math.min(1, (TREE_CENTRE.clearance - TRACK_HALF - 3)/14));
+  nightTree.position.set(TREE_CENTRE.x, -0.08, TREE_CENTRE.z);
+  nightTree.scale.setScalar(treeScale);
+
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.0, 1.5, 9, 8),
+    new THREE.MeshLambertMaterial({ color:0x4a2c17, emissive:0x1b0f07 })
+  );
+  trunk.position.y = 4.5;
+  nightTree.add(trunk);
+
+  const needles = new THREE.MeshLambertMaterial({ color:0x14532d, emissive:0x0a2e18 });
+  const tiers = [
+    { r:11.0, h:16, y:5 },
+    { r:8.4,  h:14, y:12 },
+    { r:5.6,  h:12, y:19 },
+  ];
+  for (const t of tiers){
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(t.r, t.h, 12), needles);
+    cone.position.y = t.y + t.h/2;
+    nightTree.add(cone);
+  }
+
+  const topY = 34;
+
+  // fairy lights spiralling up the branches (twinkle shares the night star clock)
+  const fairyN = 240;
+  const fpos = new Float32Array(fairyN*3), fcol = new Float32Array(fairyN*3), fphase = new Float32Array(fairyN);
+  const palette = [
+    [1.00,0.86,0.45], [1.00,0.35,0.30], [0.45,1.00,0.55],
+    [0.45,0.78,1.00], [1.00,1.00,1.00]
+  ];
+  for (let i=0;i<fairyN;i++){
+    const t = i/(fairyN-1);
+    const y = 4 + t*(topY-6);
+    const rad = (1-t)*10.6 + 0.5;
+    const a = t*Math.PI*2*10 + (i%5)*0.45;
+    fpos[i*3] = Math.cos(a)*rad;
+    fpos[i*3+1] = y;
+    fpos[i*3+2] = Math.sin(a)*rad;
+    const c = palette[i%palette.length];
+    fcol[i*3]=c[0]; fcol[i*3+1]=c[1]; fcol[i*3+2]=c[2];
+    fphase[i] = Math.random();
+  }
+  const fairyGeo = new THREE.BufferGeometry();
+  fairyGeo.setAttribute('position', new THREE.BufferAttribute(fpos,3));
+  fairyGeo.setAttribute('aColor', new THREE.BufferAttribute(fcol,3));
+  fairyGeo.setAttribute('aPhase', new THREE.BufferAttribute(fphase,1));
+  const fairyMat = new THREE.ShaderMaterial({
+    uniforms: nightStarUniforms,
+    transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+    vertexShader: `
+      attribute float aPhase; attribute vec3 aColor;
+      uniform float uTime; varying vec3 vCol; varying float vTw;
+      void main(){
+        vTw = 0.55 + 0.45*sin(uTime*2.2 + aPhase*6.2831);
+        vCol = aColor;
+        vec4 mv = modelViewMatrix*vec4(position,1.0);
+        gl_Position = projectionMatrix*mv;
+        gl_PointSize = clamp((2.0 + 1.6*vTw)*(220.0/max(1.0,-mv.z)), 1.5, 8.0);
+      }`,
+    fragmentShader: `
+      varying vec3 vCol; varying float vTw;
+      void main(){
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        float a = (0.25 + 0.75*vTw)*smoothstep(0.5, 0.1, d);
+        gl_FragColor = vec4(vCol*(0.8 + 0.6*vTw), a);
+      }`
+  });
+  nightTree.add(new THREE.Points(fairyGeo, fairyMat));
+
+  // the bright star on top
+  const starShape = new THREE.Shape();
+  const SP = 5, outer = 3.4, inner = 1.45;
+  for (let i=0;i<SP*2;i++){
+    const r = i%2 ? inner : outer;
+    const a = i/(SP*2)*Math.PI*2 + Math.PI/2;
+    const x = Math.cos(a)*r, y = Math.sin(a)*r;
+    if (i===0) starShape.moveTo(x,y); else starShape.lineTo(x,y);
+  }
+  starShape.closePath();
+  const starGeo = new THREE.ExtrudeGeometry(starShape, { depth:0.7, bevelEnabled:false });
+  starGeo.center();
+  const starMat = new THREE.MeshBasicMaterial({ color:0xfff3b0, fog:false });
+  for (const rot of [0, Math.PI/2]){
+    const m = new THREE.Mesh(starGeo, starMat);
+    m.position.y = topY;
+    m.rotation.y = rot;
+    nightTree.add(m);
+  }
+
+  // additive glow so the star reads from right across the circuit
+  const glowCv = document.createElement('canvas'); glowCv.width = glowCv.height = 128;
+  const gx = glowCv.getContext('2d');
+  const grd = gx.createRadialGradient(64,64,2,64,64,64);
+  grd.addColorStop(0,'rgba(255,255,230,1)');
+  grd.addColorStop(0.25,'rgba(255,235,150,0.85)');
+  grd.addColorStop(0.55,'rgba(255,200,70,0.28)');
+  grd.addColorStop(1,'rgba(255,190,60,0)');
+  gx.fillStyle = grd; gx.fillRect(0,0,128,128);
+  const glowTex = new THREE.CanvasTexture(glowCv);
+  const glowMat = new THREE.SpriteMaterial({
+    map:glowTex, color:0xfff0b0, transparent:true,
+    blending:THREE.AdditiveBlending, depthWrite:false, fog:false
+  });
+  const glow = new THREE.Sprite(glowMat);
+  glow.position.y = topY;
+  glow.scale.setScalar(26);
+  nightTree.add(glow);
+  const haloMat = new THREE.SpriteMaterial({
+    map:glowTex, color:0xffcf6a, transparent:true, opacity:0.35,
+    blending:THREE.AdditiveBlending, depthWrite:false, fog:false
+  });
+  const halo = new THREE.Sprite(haloMat);
+  halo.position.y = topY;
+  halo.scale.setScalar(64);
+  nightTree.add(halo);
+
+  // warm pool of light from the star over the tree
+  const treeLight = new THREE.PointLight(0xffd88a, 2.6, 140, 0);
+  treeLight.position.y = topY;
+  nightTree.add(treeLight);
+
+  nightScene.add(nightTree);
+
+  // draw the same marker on the start-screen circuit map
+  const mc = document.getElementById('startMapMark');
+  if (mc){
+    const ctx = mc.getContext('2d');
+    let minX=Infinity, maxX=-Infinity, minZ=Infinity, maxZ=-Infinity;
+    for (const s of samples){
+      minX=Math.min(minX,s.p.x); maxX=Math.max(maxX,s.p.x);
+      minZ=Math.min(minZ,s.p.z); maxZ=Math.max(maxZ,s.p.z);
+    }
+    const pad=30;
+    const sc=Math.min((mc.width-pad*2)/(maxX-minX), (mc.height-pad*2)/(maxZ-minZ));
+    const ox=pad+(mc.width-pad*2-(maxX-minX)*sc)/2 - minX*sc;
+    const oz=pad+(mc.height-pad*2-(maxZ-minZ)*sc)/2 - minZ*sc;
+    const mx=TREE_CENTRE.x*sc+ox, my=TREE_CENTRE.z*sc+oz;
+    drawTreeMark(ctx, mx, my, 9);
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe27a';
+    ctx.fillText('XMAS TREE', mx, my+21);
+  }
+}
+
 // --- road ribbon + overpass supports ---
 {
   const cv = document.createElement('canvas'); cv.width = cv.height = 64;
@@ -2668,6 +3102,37 @@ nightScene.add(nightFill);
   }
   const road = ringStrip(rings, roadMat);
   nightScene.add(road);
+
+  // same direction chevrons as the day circuit, painted with the night dash colour
+  const chev = new THREE.Mesh(chevronGeo, dashChevronMaterial('#8fe8ff', 0.22));
+  chev.renderOrder = 2;
+  nightScene.add(chev);
+
+  // the ice crossing covers the same stretch of road as in the day scene
+  {
+    const iceCv = document.createElement('canvas'); iceCv.width = iceCv.height = 64;
+    const ic = iceCv.getContext('2d');
+    ic.fillStyle = '#bfefff'; ic.fillRect(0,0,64,64);
+    for (let i=0;i<28;i++){
+      ic.strokeStyle = Math.random()<0.5 ? 'rgba(255,255,255,0.8)' : 'rgba(80,165,215,0.45)';
+      ic.lineWidth = 0.4 + Math.random()*1.4;
+      const y = Math.random()*64;
+      ic.beginPath(); ic.moveTo(-2,y);
+      ic.bezierCurveTo(18,y+(Math.random()-0.5)*9, 44,y+(Math.random()-0.5)*9, 66,y+(Math.random()-0.5)*5);
+      ic.stroke();
+    }
+    const iceTex = new THREE.CanvasTexture(iceCv);
+    iceTex.wrapS = iceTex.wrapT = THREE.RepeatWrapping;
+    iceTex.repeat.set(1, Math.max(2, Math.round(WATER_LEN/6)));
+    iceTex.magFilter = iceTex.minFilter = THREE.LinearFilter;
+    const iceMat = new THREE.MeshBasicMaterial({ map:iceTex, color:0xcfefff, transparent:true, opacity:0.55, side:THREE.DoubleSide, depthWrite:false });
+    const edgeN = (s,lat,dy)=>{ const v = s.p.clone().addScaledVector(s.side, lat); v.y += dy; return v; };
+    for (const w of waterCrossings){
+      const S = [], c0 = w.idx*NS_MUL;
+      for (let j=-WATER_UP*NS_MUL; j<=WATER_DOWN*NS_MUL; j++) S.push(nightSamples[(c0+j+NIGHT_SAMPLES)%NIGHT_SAMPLES]);
+      nightScene.add(ringStrip(S.map(s=>[edgeN(s,-NIGHT_HALF,0.1), edgeN(s,NIGHT_HALF,0.1)]), iceMat));
+    }
+  }
 
   // --- rickety wooden bridge over the raised overpass ---
   {
@@ -2966,7 +3431,11 @@ function updateNightSpray(dt){
 }
 
 // --- wormhole ring: the same ring in the same place on the day and night circuits ---
-const portalIdx = waterCrossings.length ? (waterCrossings[0].idx + 15) % N : 0;
+// Sits in the middle of the ice crossing: the ice spans WATER_UP samples before
+// the crossing centre and WATER_DOWN after it, so this is its midpoint.
+const portalIdx = waterCrossings.length
+  ? (waterCrossings[0].idx + (WATER_DOWN - WATER_UP)/2) % N
+  : 0;
 const portalSample = samples[portalIdx];
 const portalPos = portalSample.p.clone();
 const PORTAL_R = 5.2;      // ring radius
@@ -3275,12 +3744,7 @@ function exitNight(){
   if (!inNight) return;
   inNight = false;
   const nightProgress = nightDist * nightDir;
-  if (nightProgress >= 0.95){
-    nightCompleted = true;
-    showFlash('NIGHT CIRCUIT COMPLETE');
-  } else if (nightProgress > 0.1){
-    showFlash('NIGHT LAP NOT COMPLETE');
-  }
+  if (nightProgress >= 0.95) nightCompleted = true;
   nightDist = 0;
   portalCooldown = 1;
   nightScene.remove(playerRoot);
@@ -3607,7 +4071,7 @@ function explodeSound(){
 }
 function updateAudio(){
   if (!audioCtx || !engineOsc) return;
-  const engineOn = state === 'racing' && !paused && !player.finished;
+  const engineOn = state === 'racing' && !paused && !player.finished && !player.dead;
   const curSpeed = player.speed;
   const sp = engineOn ? Math.min(1, Math.abs(curSpeed)/HUD_MAX_SPEED) : 0;
   const f = 30 + sp*110;
