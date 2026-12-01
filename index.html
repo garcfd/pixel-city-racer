@@ -1492,19 +1492,36 @@ const carHeadLamps = new THREE.Group();
 {
   // one amber headlight: a single bulb and one soft beam
   const lampMat = new THREE.MeshBasicMaterial({ color:0xffb84d });
-  const beamMat = new THREE.MeshBasicMaterial({
-    color:0xffb347, transparent:true, opacity:0.07,
-    blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide
+  const BEAM_ANGLE = 10 * Math.PI/180;      // the beam opens up at 10 degrees
+  const beamH = 46, beamR = beamH*Math.tan(BEAM_ANGLE);
+  const beamMat = new THREE.ShaderMaterial({
+    transparent:true, depthWrite:false, side:THREE.DoubleSide, blending:THREE.AdditiveBlending,
+    uniforms:{ uLen:{ value:beamH } },
+    vertexShader: `
+      uniform float uLen; varying float vT; varying vec3 vN; varying vec3 vP;
+      void main(){
+        vT = clamp(-position.y/uLen, 0.0, 1.0);
+        vN = normalize(normalMatrix*normal);
+        vec4 mv = modelViewMatrix*vec4(position,1.0);
+        vP = mv.xyz;
+        gl_Position = projectionMatrix*mv;
+      }`,
+    fragmentShader: `
+      varying float vT; varying vec3 vN; varying vec3 vP;
+      void main(){
+        float f = abs(dot(normalize(vN), normalize(-vP)));   // fades towards the silhouette: no hard edge
+        float a = 0.08*f*f*(1.0 - vT)*smoothstep(0.0, 0.12, vT);
+        gl_FragColor = vec4(1.0, 0.70, 0.32, a);
+      }`
   });
   const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), lampMat);
   lamp.position.set(0, 0.72, 2.34);
   carHeadLamps.add(lamp);
-  const beamH = 14, beamR = 2.2;
-  const bg = new THREE.ConeGeometry(beamR, beamH, 20, 1, true);
+  const bg = new THREE.ConeGeometry(beamR, beamH, 24, 1, true);
   bg.translate(0, -beamH/2, 0);             // apex at the lamp, base ahead
   const beam = new THREE.Mesh(bg, beamMat);
   beam.position.copy(lamp.position);
-  beam.rotation.x = -Math.PI/2 + 0.12;      // forward and slightly at the road
+  beam.rotation.x = -Math.PI/2 + 0.03;      // forward, in line with the light's own aim
   carHeadLamps.add(beam);
   carHeadLamps.visible = false;
   playerRoot.add(carHeadLamps);
@@ -2096,7 +2113,8 @@ function updatePlayer(dt){
 
   // track edges: the penalty starts only when the angled car body reaches the
   // asphalt boundary; touching the white stripe is visual-only (camera judder).
-  const info = nearestSample(player.mesh.position, player.curIdx);
+  const inFlightNow = player.gliding || (player.glide || 0) > 0;
+  const info = nearestSample(player.mesh.position, inFlightNow ? undefined : player.curIdx);
   // While gliding (or still descending) the car is free of the road edge, so it
   // can fly off the circuit. Where it comes down decides the outcome.
   if (!player.gliding && (player.glide || 0) <= 0){
@@ -2144,7 +2162,7 @@ function updatePlayer(dt){
   }
   // follow track elevation and pitch with the slope
   player.mesh.position.y -= (player.hop || 0);   // keep ground lookup stable while airborne
-  const elevInfo = nearestSample(player.mesh.position, player.curIdx);
+  const elevInfo = nearestSample(player.mesh.position, (player.gliding || (player.glide || 0) > 0) ? undefined : player.curIdx);
   const ei = elevInfo.index;
   const onBridge = bridgeOf[ei] >= 0 || deckOf[(ei-5+N)%N] || deckOf[ei] || deckOf[(ei+5)%N];
   const atApex = atBridgeApex(ei);
@@ -2252,6 +2270,7 @@ function updatePlayer(dt){
   let dp = prog - player.prevProgress;
   if (dp > 0.5) dp -= 1;
   else if (dp < -0.5) dp += 1;
+  if (Math.abs(dp) > 0.02) dp = 0;   // touching down on a different stretch of road is not progress
   if (Math.abs(dp) > 0.0001) player.dir = dp > 0 ? 1 : -1;
   // Laps only count on the DAY circuit: the night circuit is a side trip through
   // the wormhole, and the race can only finish at the day start/finish line.
@@ -2698,6 +2717,11 @@ function drawMinimap(){
   mctx.beginPath();
   mctx.arc(pmk.x, pmk.y, 3.5, 0, Math.PI*2);
   mctx.fill();
+  // night circuit: the Christmas tree, in the middle of the circuit
+  if (inNight){
+    const tmN = toM(TREE_CENTRE);
+    drawTreeMark(mctx, tmN.x, tmN.y, 4.5);
+  }
   // player position arrow (AI cars are intentionally not drawn on the map)
   const pm = toM(player.mesh.position);
   const dx = Math.sin(player.yaw), dy = Math.cos(player.yaw);
@@ -2763,7 +2787,7 @@ nightScene.fog = new THREE.Fog(0x0a1226, 90, 520);
 // the night world's own permanent headlight, kept in step with the car every frame
 // decay 0 is essential: with the default physical decay this light was so weak
 // on the ground ahead that the beam was invisible.
-const headLightNight = new THREE.SpotLight(0xffc070, 2.2, 150, Math.PI/3.6, 0.4, 0);
+const headLightNight = new THREE.SpotLight(0xffb45a, 1.8, 150, 10*Math.PI/180, 1.0, 0);   // amber, 10 degree cone, fully soft edge
 headLightNight.target = new THREE.Object3D();
 nightScene.add(headLightNight);
 nightScene.add(headLightNight.target);
@@ -2858,8 +2882,43 @@ nightScene.add(nightSky);
   });
   nightSky.add(new THREE.Points(starGeo, starMat));
 
-  const moon = new THREE.Mesh(new THREE.SphereGeometry(26, 16, 12), new THREE.MeshBasicMaterial({ color:0xfff4c2, fog:false }));
+  // a little surface for the moon: pale highlands, darker maria and craters (painted once, same every time)
+  function makeMoonTexture(){
+    const W = 512, H = 256;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    let seed = 11;
+    const rnd = () => { seed = (seed*1664525 + 1013904223) >>> 0; return seed/4294967296; };
+    g.fillStyle = '#fff1b8'; g.fillRect(0, 0, W, H);
+    for (let i=0;i<260;i++){                                   // mottled highlands
+      const a = 0.03 + rnd()*0.05;
+      g.fillStyle = rnd() < 0.5 ? 'rgba(120,105,60,'+a+')' : 'rgba(255,252,225,'+a+')';
+      g.beginPath(); g.arc(rnd()*W, rnd()*H, 6 + rnd()*26, 0, Math.PI*2); g.fill();
+    }
+    // dark seas, on the face that looks towards the player (u = 0.25)
+    for (const [x,y,rx,ry] of [[100,100,46,26],[150,78,34,22],[132,142,40,24],[190,118,28,20],[84,152,26,16],[172,164,22,14]]){
+      const r = Math.max(rx, ry);
+      const gr = g.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, 'rgba(135,115,65,0.70)');
+      gr.addColorStop(0.7, 'rgba(145,125,75,0.42)');
+      gr.addColorStop(1, 'rgba(150,130,80,0)');
+      g.save(); g.translate(x, y); g.scale(1, ry/rx); g.translate(-x, -y);
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI*2); g.fill(); g.restore();
+    }
+    for (let i=0;i<150;i++){                                   // craters: dark floor, bright rim
+      const x = rnd()*W, y = 20 + rnd()*(H-40), r = 1.2 + rnd()*rnd()*8;
+      g.fillStyle = 'rgba(110,95,55,0.35)';
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI*2); g.fill();
+      g.strokeStyle = 'rgba(255,253,235,0.55)'; g.lineWidth = Math.max(0.8, r*0.22);
+      g.beginPath(); g.arc(x - r*0.12, y - r*0.12, r, 0, Math.PI*2); g.stroke();
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  const moon = new THREE.Mesh(new THREE.SphereGeometry(26, 32, 24), new THREE.MeshBasicMaterial({ map:makeMoonTexture(), fog:false }));
   moon.position.set(-300, 210, -520);
+  moon.lookAt(0, 0, 0);                    // turn the painted face towards the player
   nightSky.add(moon);
   const halo = new THREE.Mesh(new THREE.SphereGeometry(40, 16, 12), new THREE.MeshBasicMaterial({ color:0xffeeb0, transparent:true, opacity:0.14, fog:false, depthWrite:false }));
   halo.position.copy(moon.position);
@@ -2890,35 +2949,32 @@ nightScene.add(nightFill);
 // It lives only in the night scene and only in the infield, so the one way to
 // find it is to take off over a bridge and fly over the middle of the track.
 const TREE_CENTRE = (()=>{
+  // the middle of the circuit = the middle of its bounding box (the same middle the map is fitted around)
   let minX=Infinity, maxX=-Infinity, minZ=Infinity, maxZ=-Infinity;
   for (const s of samples){
     minX=Math.min(minX,s.p.x); maxX=Math.max(maxX,s.p.x);
     minZ=Math.min(minZ,s.p.z); maxZ=Math.max(maxZ,s.p.z);
   }
-  // point-in-polygon on the circuit outline
-  const inside = (x,z)=>{
-    let c = false;
-    for (let i=0,j=samples.length-1;i<samples.length;j=i++){
-      const a=samples[i].p, b=samples[j].p;
-      if (((a.z>z)!==(b.z>z)) && (x < (b.x-a.x)*(z-a.z)/(b.z-a.z)+a.x)) c=!c;
+  const clearanceAt = (x,z)=>{
+    let d = Infinity;
+    for (let i=0;i<nightSamples.length;i+=2){
+      const dx=x-nightSamples[i].p.x, dz=z-nightSamples[i].p.z;
+      const d2=dx*dx+dz*dz; if (d2<d) d=d2;
     }
-    return c;
+    return Math.sqrt(d);
   };
-  // the interior point furthest from the road is the true centre of the circuit
-  let best={ x:(minX+maxX)/2, z:(minZ+maxZ)/2 }, bestD=-1;
-  const G=40;
-  for (let ix=0; ix<=G; ix++){
-    for (let iz=0; iz<=G; iz++){
-      const x = minX+(maxX-minX)*ix/G, z = minZ+(maxZ-minZ)*iz/G;
-      if (!inside(x,z)) continue;
-      let d = Infinity;
-      for (let i=0;i<nightSamples.length;i+=2){
-        const dx=x-nightSamples[i].p.x, dz=z-nightSamples[i].p.z;
-        const d2=dx*dx+dz*dz; if (d2<d) d=d2;
+  const cx = (minX+maxX)/2, cz = (minZ+maxZ)/2;
+  let best = { x:cx, z:cz }, bestD = clearanceAt(cx, cz);
+  if (bestD < 60){                      // only if the exact middle is too close to the road: nudge to the roomiest nearby spot
+    const R = 0.15, G = 12;
+    for (let ix=-G; ix<=G; ix++){
+      for (let iz=-G; iz<=G; iz++){
+        const x = cx + (maxX-minX)*R*ix/G, z = cz + (maxZ-minZ)*R*iz/G;
+        const d = clearanceAt(x, z) - 0.2*Math.hypot(x-cx, z-cz);
+        if (d > bestD){ bestD = d; best = { x, z }; }
       }
-      d = Math.sqrt(d);
-      if (d>bestD){ bestD=d; best={x,z}; }
     }
+    bestD = clearanceAt(best.x, best.z);
   }
   return { x:best.x, z:best.z, clearance:bestD };
 })();
