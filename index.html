@@ -3302,6 +3302,34 @@ const nightTree = new THREE.Group();
     }
     nightScene.add(ringStrip(underRings, new THREE.MeshLambertMaterial({ color:0x241408, side:THREE.DoubleSide })));
 
+    // the road's edge lines carry on over the timber deck, in a darker shade so
+    // they read as worn paint on the planks rather than lit road markings
+    {
+      const lineMat = new THREE.MeshBasicMaterial({ color:0x2f7f96, side:THREE.DoubleSide });
+      const e0 = NIGHT_HALF*(29/32), e1 = NIGHT_HALF*(31/32);
+      const runs = [];
+      let a = -1;
+      for (let i=0;i<NIGHT_SAMPLES;i++){
+        const on = nightSamples[i].p.y >= 0.12;
+        if (on && a < 0) a = i;
+        if ((!on || i === NIGHT_SAMPLES-1) && a >= 0){ runs.push([a, on ? i : i-1]); a = -1; }
+      }
+      for (const run of runs){
+        const [ra, rb] = run;
+        if (rb - ra < 1) continue;
+        for (const sign of [-1, 1]){
+          const rings = [];
+          for (let i=ra; i<=rb; i++){
+            const s = nightSamples[i];
+            const inner = s.p.clone().addScaledVector(s.side, sign*e0).setY(s.p.y + 0.09);
+            const outer = s.p.clone().addScaledVector(s.side, sign*e1).setY(s.p.y + 0.09);
+            rings.push([inner, outer]);
+          }
+          nightScene.add(ringStrip(rings, lineMat));
+        }
+      }
+    }
+
     nightScene.add(makeWood(plankGeo, planks));
     nightScene.add(makeWood(stringerGeo, stringers));
     nightScene.add(makeWood(fasciaGeo, fascia));
