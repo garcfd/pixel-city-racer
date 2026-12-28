@@ -44,6 +44,19 @@
   #credit { font-size:10px; color:#aaa; margin-top:4px; }
   #msg { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); color:#aaa; font-size:16px; text-shadow:2px 2px 0 #000; pointer-events:none; z-index:8; display:none; }
   #msg.countdown { font-size:48px; color:#aaa; }
+  #msg.finish { width:94vw; text-align:center; line-height:1.35; text-shadow:none; }
+  #msg.finish .fin-sm, #msg.finish .fin-big, #msg.finish .fin-mid, #msg.finish .fin-time {
+    background:linear-gradient(180deg, #fff7c2 0%, #ffd94a 28%, #ffae00 50%, #ff5a00 68%, #d61a00 100%);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 0 3px rgba(0,0,0,0.95)) drop-shadow(0 0 12px rgba(255,120,0,0.85)) drop-shadow(3px 3px 0 #4a0000);
+  }
+  #msg.finish .fin-sm { font-size:min(20px, 2.4vw); margin-bottom:10px; letter-spacing:1px; white-space:nowrap; }
+  #msg.finish .fin-big { font-size:min(44px, 5.2vw); margin-bottom:10px; letter-spacing:2px; white-space:nowrap; }
+  #msg.finish .fin-mid { font-size:min(20px, 2.4vw); margin-bottom:10px; letter-spacing:1px; white-space:nowrap; }
+  #msg.finish .fin-time { font-size:min(52px, 6vw); letter-spacing:3px; filter:drop-shadow(0 0 16px rgba(255,150,0,0.95)) drop-shadow(4px 4px 0 #6a0000); white-space:nowrap; }
+  #msg.finish .fin-unit { font-size:0.44em; display:inline-block; width:0; overflow:visible; white-space:nowrap; position:relative; left:0.35em; }
+  #finishVeil { position:fixed; inset:0; z-index:7; display:none; pointer-events:none;
+    background:radial-gradient(circle at 50% 50%, rgba(0,0,0,0.0) 0%, rgba(0,0,0,0.22) 55%, rgba(0,0,0,0.62) 100%); }
   #speedlines { position:fixed; inset:0; z-index:4; pointer-events:none; opacity:0; transition:opacity 0.08s linear;
     background:repeating-conic-gradient(from 0deg at 50% 50%, transparent 0deg 9deg, rgba(255,255,255,0.16) 9deg 10deg, transparent 10deg 18deg);
     -webkit-mask-image:radial-gradient(circle at 50% 50%, transparent 32%, #000 78%);
@@ -101,6 +114,7 @@
   <div class="trow" id="tallyDay">DAY CIRCUIT: NO</div>
   <div class="trow" id="tallyNight">NIGHT CIRCUIT: NO</div>
 </div>
+<div id="finishVeil"></div>
 <div id="msg"></div>
 <button id="resetBtn">RESET</button>
 <button id="pauseBtn">PAUSE</button>
@@ -2635,6 +2649,8 @@ function updateRacePosition(){
 }
 
 function restart(){
+  const veil = document.getElementById('finishVeil');
+  if (veil) veil.style.display = 'none';
   if (inNight){
     inNight = false;
     night.active = false;
@@ -4000,9 +4016,15 @@ function loop(now){
       if (player.finished){
         state='finished';
         const msg = document.getElementById('msg');
-        msg.className = '';
+        document.getElementById('finishVeil').style.display='block';
+        msg.className = 'finish';
         msg.style.display='block';
-        msg.textContent = 'FINISHED! ' + player.finishTime.toFixed(2) + 's';
+        msg.innerHTML =
+          '<div class="fin-sm">CONGRATULATIONS</div>' +
+          '<div class="fin-sm">YOU COMPLETED</div>' +
+          '<div class="fin-big">PIXEL CITY RACER</div>' +
+          '<div class="fin-mid">in a time of</div>' +
+          '<div class="fin-time">' + player.finishTime.toFixed(1) + '<span class="fin-unit">SEC</span></div>';
       }
     }
   }
