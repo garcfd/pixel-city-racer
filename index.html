@@ -25,12 +25,12 @@
   #tally { position:fixed; left:10px; top:206px; z-index:5; color:#aaa; text-shadow:2px 2px 0 #000; font-size:10px; line-height:1.8; pointer-events:none; background:rgba(0,0,0,0.55); border:2px solid #666; padding:6px 8px; }
   #tally .trow { white-space:nowrap; }
   #tally .trow.done { color:#33ff66; }
-  #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); color:#aaa; z-index:10; text-align:center; gap:12px; }
-  #overlay h1 { font-size:24px; color:#2f80ed; }
-  #startMapWrap { position:relative; display:inline-block; line-height:0; }
-  #startMap { width:480px; height:300px; border:2px solid #aaa; image-rendering:pixelated; background:#050510; }
-  #overlay p { font-size:10px; line-height:1.8; max-width:600px; color:#bfefff; }
-  #winCriteria { font-size:8px; line-height:1.8; color:#33ff66; background:rgba(0,0,0,0.65); border:2px solid #666; padding:6px 10px; }
+  #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); color:#aaa; z-index:10; text-align:center; gap:8px; padding:8px 12px; overflow-y:auto; }
+  #overlay h1 { font-size:22px; color:#2f80ed; flex:0 0 auto; }
+  #startMapWrap { position:relative; display:inline-block; line-height:0; flex:0 0 auto; }
+  #startMap { width:auto; height:auto; max-width:min(480px, 80vw); max-height:34vh; border:2px solid #aaa; image-rendering:pixelated; background:#050510; }
+  #overlay p { font-family:'Courier New', Courier, monospace; font-size:13px; line-height:1.45; max-width:640px; color:#bfefff; }
+  #winCriteria { font-family:'Courier New', Courier, monospace; font-weight:bold; font-size:13px; line-height:1.5; color:#33ff66; background:rgba(0,0,0,0.65); border:2px solid #666; padding:6px 10px; }
   #overlay button { padding:10px 20px; font-family:inherit; font-size:10px; background:#ff3333; color:#aaa; border:2px solid #aaa; cursor:pointer; }
   #overlay button:hover { background:#ff6666; }
   #overlay #startBtn { color:#000; }
@@ -68,10 +68,10 @@
   #helpBtn { position:fixed; top:94px; right:10px; z-index:7; font-family:inherit; font-size:10px; padding:8px 14px; background:#00aa55; color:#aaa; border:2px solid #aaa; cursor:pointer; }
   #helpBtn:hover { background:#00cc66; }
   #helpPanel { position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); z-index:12; }
-  #helpPanel .box { background:#101018; border:2px solid #aaa; padding:18px 22px; color:#aaa; text-align:left; font-size:10px; line-height:2; max-width:520px; }
-  #helpPanel h2 { color:#aaa; font-size:14px; margin-bottom:12px; text-align:center; }
-  #helpPanel .k { color:#aaa; }
-  #helpPanel button { margin-top:14px; display:block; margin-left:auto; margin-right:auto; font-family:inherit; font-size:10px; padding:8px 16px; background:#ff3333; color:#aaa; border:2px solid #aaa; cursor:pointer; }
+  #helpPanel .box { background:#101018; border:2px solid #aaa; padding:18px 22px; color:#aaa; text-align:left; font-family:'Courier New', Courier, monospace; font-size:14px; line-height:1.8; max-width:560px; }
+  #helpPanel h2 { color:#aaa; font-size:18px; margin-bottom:12px; text-align:center; }
+  #helpPanel .k { color:#aaa; font-weight:bold; }
+  #helpPanel button { margin-top:14px; display:block; margin-left:auto; margin-right:auto; font-family:'Courier New', Courier, monospace; font-size:14px; padding:8px 16px; background:#ff3333; color:#aaa; border:2px solid #aaa; cursor:pointer; }
   #helpPanel button:hover { background:#ff6666; }
   #speedbar { position:fixed; right:16px; top:50%; transform:translateY(-50%); z-index:6; display:flex; flex-direction:column; align-items:center; gap:6px; color:#aaa; text-shadow:2px 2px 0 #000; font-size:8px; pointer-events:none; }
   #speedmin { font-size:12px; letter-spacing:0.5px; }
@@ -142,8 +142,8 @@
     <img id="startMap" src="circuit.png" width="480" height="300" alt="Circuit map">
   </div>
   <div id="winCriteria">
-    FINISH CRITERIA: COMPLETE DAY &amp; NIGHT CIRCUITS<br>
-    SHOOT 8 RIVAL CARS, 8 REINDEER &amp; THE XMAS STAR
+    FINISH CRITERIA: COMPLETE DAY AND NIGHT CIRCUITS<br>
+    SHOOT 8 RIVAL CARS, 8 REINDEER AND THE XMAS STAR
   </div>
   <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
   <div id="carPick">
