@@ -95,7 +95,7 @@
 <!-- minimap -->
 <canvas id="minimap" width="150" height="150"></canvas>
 <div id="tally">
-  <div class="trow" id="tallyCars">CARS SHOT 0/8</div>
+  <div class="trow" id="tallyCars">RIVAL CARS SHOT 0/8</div>
   <div class="trow" id="tallyReindeer">REINDEER SHOT 0/8</div>
   <div class="trow" id="tallyStar">XMAS STAR: NO</div>
   <div class="trow" id="tallyDay">DAY CIRCUIT: NO</div>
@@ -131,7 +131,7 @@
     FINISH CRITERIA: COMPLETE DAY &amp; NIGHT CIRCUITS<br>
     SHOOT 8 RIVAL CARS, 8 REINDEER &amp; THE XMAS STAR
   </div>
-  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on asphalt</span></p>
+  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
   <div id="carPick">
     <div id="carChoices">
       <button class="carChoice selected" data-car="racer">RACER</button>
@@ -1568,6 +1568,7 @@ document.querySelectorAll('.carChoice').forEach(btn=>{
   btn.addEventListener('click', ()=> setPlayerModel(btn.dataset.car));
 });
 const AI_CAR_COUNT = 16;
+const AI_MAX_SPEED = 200/3.6;   // rival top speed: 200 km/h
 const aiCars = [];
 const aiColors = [0x3366ff];
 for (let i=0;i<AI_CAR_COUNT;i++){
@@ -2055,6 +2056,21 @@ function atBridgeApex(i){
   for (const b of bridges) if (cdist(i, b.ic) <= 2) return true;
   return false;
 }
+// Raised bridge decks are solid in flight: returns the deck sample under (x,z), or -1.
+const deckIdx = [];
+for (let i=0;i<N;i++) if (deckOf[i]) deckIdx.push(i);
+function bridgeDeckAt(x, z){
+  let best = -1, bestD = Infinity;
+  for (const i of deckIdx){
+    const p = samples[i].p, dx = x-p.x, dz = z-p.z, d = dx*dx+dz*dz;
+    if (d < bestD){ bestD = d; best = i; }
+  }
+  if (best < 0) return -1;
+  const s = samples[best], dx = x-s.p.x, dz = z-s.p.z;
+  if (Math.abs(dx*s.side.x + dz*s.side.z) > TRACK_HALF + CAR_HALF_WIDTH) return -1;
+  if (Math.abs(dx*s.tan.x + dz*s.tan.z) > 6) return -1;
+  return best;
+}
 // White side stripes sit 2-4 texture pixels in from each road edge.  Touching
 // them is only a visual cue (small camera judder); the real penalty starts when
 // the car body actually reaches the road edge.
@@ -2083,6 +2099,8 @@ function updatePlayer(dt){
     // freeze the current world height: the glide is then measured against the
     // sky, not against whatever the road below happens to be doing
     player.glideY = player.mesh.position.y;
+    const bd0 = bridgeDeckAt(player.mesh.position.x, player.mesh.position.z);
+    if (bd0 >= 0) player.glideY = Math.max(player.glideY, samples[bd0].p.y + 1.1);  // clear the deck on take-off
     player.glideBase = elevationAt(player.mesh.position, player.curIdx || 0);
   }
   if (player.gliding) player.airTime = Math.max(player.airTime, 0.05);   // stay airborne
@@ -2225,6 +2243,12 @@ function updatePlayer(dt){
   if (player.gliding){
     if (up) player.glideY -= 16*dt;
     else if (down) player.glideY = Math.min(player.glideBase + GLIDE_HEIGHT, player.glideY + 12*dt);
+    // flying into a raised bridge deck/ramp is fatal
+    const bdi = bridgeDeckAt(player.mesh.position.x, player.mesh.position.z);
+    if (bdi >= 0){
+      const deckY = samples[bdi].p.y;
+      if (player.glideY <= deckY + 1.0 && player.glideY >= deckY - 2.8){ crashPlayer(); return; }
+    }
     if (up && player.glideY <= groundY){
       player.glideY = groundY;
       landed = true;
@@ -2241,19 +2265,24 @@ function updatePlayer(dt){
     // Judge the landing against the nearest road in ANY direction, not just the
     // section the car took off from: a glide can come down on another stretch.
     const lp = player.mesh.position;
-    let bi = 0, bd = Infinity;
-    for (let i=0;i<N;i++){
-      const dx = lp.x-samples[i].p.x, dz = lp.z-samples[i].p.z;
-      const d = dx*dx+dz*dz;
-      if (d < bd){ bd = d; bi = i; }
+    let bi = -1, bd = Infinity;
+    for (let pass=0; pass<2 && bi < 0; pass++){
+      for (let i=0;i<N;i++){
+        // prefer the road surface whose height matches where the car came down
+        if (pass === 0 && Math.abs(samples[i].p.y - player.glideY) > 2.5) continue;
+        const dx = lp.x-samples[i].p.x, dz = lp.z-samples[i].p.z;
+        const d = dx*dx+dz*dz;
+        if (d < bd){ bd = d; bi = i; }
+      }
     }
     const s = samples[bi];
     const lat = Math.abs((lp.x-s.p.x)*s.side.x + (lp.z-s.p.z)*s.side.z);
-    // the car is only wrecked when its whole body is past the asphalt edge
+    // the car is only wrecked when its whole body is past the asphalt edge,
+    // and landing on a bridge (raised deck) in flight mode is always fatal
     const tYaw = Math.atan2(s.tan.x, s.tan.z);
     let yd = player.yaw - tYaw; yd = Math.atan2(Math.sin(yd), Math.cos(yd));
     const reach = CAR_HALF_WIDTH*Math.abs(Math.cos(yd)) + CAR_HALF_LENGTH*Math.abs(Math.sin(yd));
-    if (lat - reach > TRACK_HALF){ crashPlayer(); return; }
+    if (lat - reach > TRACK_HALF || deckOf[bi] || bridgeOf[bi] >= 0){ crashPlayer(); return; }
   }
   // in flight the mesh keeps the absolute glide height, so nothing under the
   // car (bridge decks, hill crown) can ever nudge it up or down
@@ -2365,12 +2394,7 @@ function updateAI(car, dt){
   car.mesh.position.add(side.multiplyScalar(line));
   const tan = a.tan.clone().lerp(b.tan, f).normalize();
   car.mesh.rotation.y = Math.atan2(tan.x, tan.z);
-  // slight per-car speed variation plus rubber-banding toward the player
-  const variation = Math.sin(car.progress*Math.PI*8 + car.phase)*3;
-  const gapM = (playerDist() - ((car.lap||0) + car.progress)) * totalLen;
-  const rubber = Math.max(-10, Math.min(14, gapM*0.09));
-  car.bump = (car.bump || 0) * Math.exp(-dt*0.8);          // collision speed fades back to normal over a few seconds
-  car.speed = Math.max(0, Math.max(26, Math.min(68, car.baseSpeed + variation + rubber)) + car.bump);
+  car.speed = car.baseSpeed;
 }
 
 function carSeparation(pa, ya, pb, yb){
@@ -2521,7 +2545,7 @@ function placeAICar(a, ahead){
   while (p < 0){ p += 1; lap--; }
   a.progress = p;
   a.lap = lap;
-  a.baseSpeed = Math.max(32, Math.min(58, Math.abs(player.speed) + 4 + Math.random()*4));
+  a.baseSpeed = (100 + Math.random()*20) / 3.6;   // 100-120 km/h, average 110 km/h
   a.speed = a.baseSpeed;
   a.bump = 0;
   a.phase = Math.random()*Math.PI*2;
@@ -2800,7 +2824,7 @@ function updateHUD(){
   const dayPct = dayCompleted ? 100 : Math.min(100, Math.round(dayCovCount / dayCov.length * 100));
   const tCars = document.getElementById('tallyCars');
   if (tCars){
-    tCars.textContent = 'CARS SHOT ' + carsShot + '/' + FINISH_CAR_SHOTS;
+    tCars.textContent = 'RIVAL CARS SHOT ' + carsShot + '/' + FINISH_CAR_SHOTS;
     tCars.classList.toggle('done', carsShot >= FINISH_CAR_SHOTS);
     document.getElementById('tallyReindeer').textContent = 'REINDEER SHOT ' + reindeersShot + '/' + FINISH_REINDEER_SHOTS;
     document.getElementById('tallyReindeer').classList.toggle('done', reindeersShot >= FINISH_REINDEER_SHOTS);
@@ -3660,11 +3684,11 @@ for (let i = 0; i < REINDEER_COUNT; i++){
   const mesh = makeReindeer();
   mesh.visible = false;
   nightScene.add(mesh);
-  reindeer.push({ mesh, progress:0, speed:26, offset:0, phase:0, alive:false, respawn:0, hitCooldown:0, shot:false });
+  reindeer.push({ mesh, progress:0, speed:100/3.6, offset:0, phase:0, alive:false, respawn:0, hitCooldown:0, shot:false });
 }
 function placeReindeer(r, ahead){
   r.progress = (player.progress + ahead) % 1;
-  r.speed = 22 + Math.random()*14;
+  r.speed = (75 + Math.random()*50) / 3.6;   // 75-125 km/h, average 100 km/h
   r.offset = (Math.random()-0.5)*12;
   r.phase = Math.random()*Math.PI*2;
   r.alive = true; r.respawn = 0; r.hitCooldown = 0;
