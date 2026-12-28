@@ -22,11 +22,15 @@
   /* only the lap timer stays in the top-left corner */
   #hud #speed, #hud #lap, #hud #pos, #hud #best, #hud #drift, #hud #objective, #hud #zone { display:none; }
   #minimap { position:fixed; top:44px; left:10px; border:2px solid #aaa; image-rendering:pixelated; background:rgba(0,0,0,0.6); z-index:5; width:150px; height:150px; }
+  #tally { position:fixed; left:10px; top:206px; z-index:5; color:#aaa; text-shadow:2px 2px 0 #000; font-size:10px; line-height:1.8; pointer-events:none; background:rgba(0,0,0,0.55); border:2px solid #666; padding:6px 8px; }
+  #tally .trow { white-space:nowrap; }
+  #tally .trow.done { color:#33ff66; }
   #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); color:#aaa; z-index:10; text-align:center; gap:12px; }
   #overlay h1 { font-size:24px; color:#2f80ed; }
   #startMapWrap { position:relative; display:inline-block; line-height:0; }
   #startMap { width:480px; height:300px; border:2px solid #aaa; image-rendering:pixelated; background:#050510; }
   #overlay p { font-size:10px; line-height:1.8; max-width:600px; color:#bfefff; }
+  #winCriteria { font-size:8px; line-height:1.8; color:#33ff66; background:rgba(0,0,0,0.65); border:2px solid #666; padding:6px 10px; }
   #overlay button { padding:10px 20px; font-family:inherit; font-size:10px; background:#ff3333; color:#aaa; border:2px solid #aaa; cursor:pointer; }
   #overlay button:hover { background:#ff6666; }
   #overlay #startBtn { color:#000; }
@@ -90,6 +94,13 @@
 </div>
 <!-- minimap -->
 <canvas id="minimap" width="150" height="150"></canvas>
+<div id="tally">
+  <div class="trow" id="tallyCars">CARS SHOT 0/8</div>
+  <div class="trow" id="tallyReindeer">REINDEER SHOT 0/8</div>
+  <div class="trow" id="tallyStar">XMAS STAR: NO</div>
+  <div class="trow" id="tallyDay">DAY CIRCUIT: NO</div>
+  <div class="trow" id="tallyNight">NIGHT CIRCUIT: NO</div>
+</div>
 <div id="msg"></div>
 <button id="resetBtn">RESET</button>
 <button id="pauseBtn">PAUSE</button>
@@ -107,7 +118,7 @@
     <span class="k">W</span> &mdash; cycle weather<br>
     <span class="k">ESC</span> &mdash; close this panel<br>
     <span class="k">RESET button</span> &mdash; restart the race<br>
-    <br>Complete the night circuit, then <span class="lapGoal">1 lap</span> to win.
+    <br>To win: complete both day and night circuits, shoot 8 rival cars and 8 reindeer, and shoot the Xmas star.
     <button id="helpClose">CLOSE</button>
   </div>
 </div>
@@ -116,7 +127,11 @@
   <div id="startMapWrap">
     <img id="startMap" src="circuit.png" width="480" height="300" alt="Circuit map">
   </div>
-  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo</p>
+  <div id="winCriteria">
+    FINISH CRITERIA: COMPLETE DAY &amp; NIGHT CIRCUITS<br>
+    SHOOT 8 RIVAL CARS, 8 REINDEER &amp; THE XMAS STAR
+  </div>
+  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on asphalt</span></p>
   <div id="carPick">
     <div id="carChoices">
       <button class="carChoice selected" data-car="racer">RACER</button>
@@ -1462,6 +1477,19 @@ scene.add(playerRoot);
 
 // --- flight wings: short wings that pop out while gliding ---
 const flightWings = new THREE.Group();
+const wingLightMat = new THREE.MeshBasicMaterial({ color:0xff2020, transparent:true, opacity:1, depthWrite:false, fog:false });
+const wingLightGlowMat = (()=>{
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const grd = g.createRadialGradient(32,32,1,32,32,32);
+  grd.addColorStop(0,'rgba(255,220,220,1)');
+  grd.addColorStop(0.25,'rgba(255,40,40,0.9)');
+  grd.addColorStop(0.6,'rgba(255,0,0,0.3)');
+  grd.addColorStop(1,'rgba(255,0,0,0)');
+  g.fillStyle = grd; g.fillRect(0,0,64,64);
+  return new THREE.SpriteMaterial({ map:new THREE.CanvasTexture(cv), color:0xff2020, transparent:true, opacity:0.8, blending:THREE.AdditiveBlending, depthWrite:false, fog:false });
+})();
+const wingLightGlows = [];
 {
   const wingMat = new THREE.MeshLambertMaterial({ color:0xd7e2f0, emissive:0x16202e });
   const tipMat  = new THREE.MeshLambertMaterial({ color:0xff5544, emissive:0x300906 });
@@ -1474,6 +1502,14 @@ const flightWings = new THREE.Group();
     tip.position.set(s*2.62, 0.72, -0.25);
     tip.rotation.z = s*0.06;
     flightWings.add(tip);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), wingLightMat);
+    lamp.position.set(s*2.74, 0.78, -0.25);
+    flightWings.add(lamp);
+    const glow = new THREE.Sprite(wingLightGlowMat);
+    glow.position.copy(lamp.position);
+    glow.scale.setScalar(1.3);
+    flightWings.add(glow);
+    wingLightGlows.push(glow);
   }
   flightWings.visible = false;
   playerRoot.add(flightWings);
@@ -1531,22 +1567,24 @@ setPlayerModel('racer');
 document.querySelectorAll('.carChoice').forEach(btn=>{
   btn.addEventListener('click', ()=> setPlayerModel(btn.dataset.car));
 });
+const AI_CAR_COUNT = 16;
 const aiCars = [];
 const aiColors = [0x3366ff];
-for (let i=0;i<aiColors.length;i++){
-  const c = makeCar(aiColors[i]);
+for (let i=0;i<AI_CAR_COUNT;i++){
+  const c = makeCar(aiColors[i % aiColors.length]);
   scene.add(c);
   const baseSpeed = 34 + Math.random()*3;
   aiCars.push({
     mesh: c,
     lap: 0,
-    progress: 0.02,
+    progress: 0.04 + (i/AI_CAR_COUNT)*0.9,
     speed: baseSpeed,
     baseSpeed,
     phase: Math.random()*Math.PI*2,
     offset: 0,
     destroyed: false,
-    respawnTimer: 0
+    respawnTimer: 0,
+    shot: false
   });
 }
 
@@ -1833,6 +1871,24 @@ for (let i=0;i<BULLET_MAX;i++){
   bullets.push({ mesh:m, vel:new THREE.Vector3(), life:0, active:false });
 }
 let bulletCooldown = 0;
+const FINISH_CAR_SHOTS = 8, FINISH_REINDEER_SHOTS = 8;
+let carsShot = 0, reindeersShot = 0, starShot = false;
+const STAR_GOLD = { mesh:0xb3aa7b, glow:0xfff0b0, halo:0xffcf6a, light:0xffd88a };
+const STAR_BLUE = { mesh:0x4da6ff, glow:0x9fd8ff, halo:0x4da6ff, light:0x5aa8ff };
+let starMeshMat = null, starGlowMat = null, starHaloMat = null, starLight = null;
+function setStarShotVisual(hit){
+  const c = hit ? STAR_BLUE : STAR_GOLD;
+  if (starMeshMat) starMeshMat.color.setHex(c.mesh);
+  if (starGlowMat) starGlowMat.color.setHex(c.glow);
+  if (starHaloMat) starHaloMat.color.setHex(c.halo);
+  if (starLight) starLight.color.setHex(c.light);
+}
+function resetTally(){
+  carsShot = 0; reindeersShot = 0; starShot = false;
+  for (const a of aiCars) a.shot = false;
+  for (const r of reindeer) r.shot = false;
+  setStarShotVisual(false);
+}
 const explosions = [];
 const explosionGeo = new THREE.SphereGeometry(1, 12, 12);
 function segDist(p, a, b){
@@ -1896,20 +1952,29 @@ function updateBullets(dt){
         const hitPos = new THREE.Vector3(c.x, c.y + 1.8, c.z);
         if (segDist(hitPos, prev, b.mesh.position) < 2.6){
           b.active=false; b.mesh.visible=false;
-          r.alive = false; r.respawn = REINDEER_RESPAWN; r.mesh.visible = false;
+          r.alive = false; r.mesh.visible = false;
+          reindeersShot++;
           spawnExplosion(hitPos);
           explodeSound();
           break;
         }
       }
       if (!b.active) continue;
+      if (!starShot && segDist(starWorldPos, prev, b.mesh.position) < starHitRadius){
+        b.active=false; b.mesh.visible=false;
+        starShot = true;
+        setStarShotVisual(true);
+        spawnExplosion(starWorldPos.clone());
+        explodeSound();
+        continue;
+      }
     }
     for (const a of (inNight ? [] : aiCars)){
       if (!a.mesh.visible || a.destroyed) continue;
       if (segDist(a.mesh.position, prev, b.mesh.position) < 2.6){
         b.active=false; b.mesh.visible=false;
         a.destroyed = true;
-        a.respawnTimer = 3.5;
+        carsShot++;
         a.mesh.visible = false;
         spawnExplosion(a.mesh.position.clone());
         explodeSound();
@@ -2002,7 +2067,6 @@ const EDGE_HYSTERESIS = 0.04;                           // keeps contact state s
 function updatePlayer(dt){
   if (player.finished) return;
   if (player.dead) return;
-  if (player.lap >= totalLaps && nightCompleted){ player.finished=true; player.finishTime=raceTime; return; }
   boostTime = Math.max(0, boostTime - dt);
   manualBoostTime = Math.max(0, manualBoostTime - dt);
   manualBoostCooldown = Math.max(0, manualBoostCooldown - dt);
@@ -2217,6 +2281,10 @@ function updatePlayer(dt){
   player.wingT += ((player.gliding ? 1 : 0) - player.wingT) * Math.min(1, 8*dt);
   flightWings.visible = player.wingT > 0.02;
   flightWings.scale.set(Math.max(0.001, player.wingT), 1, 1);
+  const wingBlink = Math.sin(raceTime*9) > 0.1 ? 1 : 0.15;
+  wingLightMat.opacity = wingBlink;
+  wingLightGlowMat.opacity = 0.2 + 0.8*wingBlink;
+  for (const g of wingLightGlows){ const s = 0.9 + 0.6*wingBlink; g.scale.set(s, s, 1); }
   player.mesh.rotation.order = 'YXZ';
   player.bridgeTilt += ((onBridge ? 1 : 0) - player.bridgeTilt) * Math.min(1, dt*5);
   if (player.gliding || player.glide > 0){
@@ -2241,7 +2309,13 @@ function updatePlayer(dt){
 
   // progress along track, forwards or backwards
   const idx = info.index;
-  if (inNight && !inFlightNow && !player.finished) markNightRoad(idx); else nightCovLast = -1;
+  if (inNight){
+    if (!inFlightNow && !player.finished) markNightRoad(idx); else nightCovLast = -1;
+    dayCovLast = -1;
+  } else {
+    if (!inFlightNow && !player.finished) markDayRoad(idx); else dayCovLast = -1;
+    nightCovLast = -1;
+  }
   const prog = idx / (samples.length-1);
   let dp = prog - player.prevProgress;
   if (dp > 0.5) dp -= 1;
@@ -2252,18 +2326,15 @@ function updatePlayer(dt){
   // the wormhole, and the race can only finish at the day start/finish line.
   if (!inNight) player.lapDist += dp; else nightDist += dp;
   if (!inNight && Math.abs(player.lapDist) >= 1){
-    const finalLap = player.lap + 1 >= totalLaps;
-    if (finalLap && !nightCompleted){
-      // the wormhole night lap is part of the race: refuse to end it early
-      player.lapDist += player.lapDist > 0 ? -1 : 1;
-      showFlash('NIGHT CIRCUIT REQUIRED — TAKE THE CYAN RING!');
-    } else {
-      const lapTime = raceTime - lapStartTime;
-      if (lapTime > 0.1 && (bestLap === 0 || lapTime < bestLap)) bestLap = lapTime;
-      lapStartTime = raceTime;
-      player.lap++;
-      player.lapDist += player.lapDist > 0 ? -1 : 1;
-      if (player.lap >= totalLaps){ player.finished=true; player.finishTime=raceTime; }
+    const lapTime = raceTime - lapStartTime;
+    if (lapTime > 0.1 && (bestLap === 0 || lapTime < bestLap)) bestLap = lapTime;
+    lapStartTime = raceTime;
+    player.lap++;
+    player.lapDist += player.lapDist > 0 ? -1 : 1;
+    if (player.lap >= totalLaps) dayCompleted = true;
+    if (raceObjectivesComplete()){
+      player.finished = true;
+      player.finishTime = raceTime;
     }
   }
   player.prevProgress = prog;
@@ -2405,6 +2476,22 @@ let bridgeApexPrev = false;
 let nightDist = 0, nightDir = 1, nightBase = 0;   // distance driven at night (for the blue map line)
 const nightCov = new Uint8Array(samples.length - 1);   // 1 = this stretch of the night road has been driven (wheels on the road)
 let nightCovCount = 0, nightCovLast = -1;
+const dayCov = new Uint8Array(samples.length - 1);     // 1 = this stretch of the day road has been driven
+let dayCovCount = 0, dayCovLast = -1;
+function markDayRoad(idx){
+  const M = dayCov.length;
+  const mark = i => { i = ((i % M) + M) % M; if (!dayCov[i]){ dayCov[i] = 1; dayCovCount++; } };
+  if (dayCovLast >= 0){
+    let d = idx - dayCovLast;
+    if (d > M/2) d -= M; else if (d < -M/2) d += M;
+    if (Math.abs(d) <= 4){
+      const s = d >= 0 ? 1 : -1;
+      for (let k = 0; k <= Math.abs(d); k++) mark(dayCovLast + k*s);
+    }
+  }
+  mark(idx);
+  dayCovLast = idx;
+}
 function markNightRoad(idx){
   const M = nightCov.length;
   const mark = i => { i = ((i % M) + M) % M; if (!nightCov[i]){ nightCov[i] = 1; nightCovCount++; } };
@@ -2421,16 +2508,17 @@ function markNightRoad(idx){
   if (!nightCompleted && nightCovCount >= 0.95*M) nightCompleted = true;   // 95% of the night road driven
 }
 let nightCompleted = false;                       // a full night lap is required before the finish counts
-let aiPassed = false;                             // the rival has been overtaken at least once
-const AI_OUT_OF_VIEW = 60;    // metres behind before the rival is recycled ahead
-const AI_MAX_AHEAD = 220;     // metres ahead before the rival is pulled back into view
-
-function placeAIAhead(){
-  const a = aiCars[0];
+let dayCompleted = false;                         // a full day lap is also required
+function raceObjectivesComplete(){
+  return dayCompleted && nightCompleted && starShot &&
+         carsShot >= FINISH_CAR_SHOTS && reindeersShot >= FINISH_REINDEER_SHOTS;
+}
+function placeAICar(a, ahead){
   if (!a) return;
-  let p = player.progress + 150/totalLen;
+  let p = player.progress + ahead;
   let lap = player.lap;
-  if (p >= 1){ p -= 1; lap++; }
+  while (p >= 1){ p -= 1; lap++; }
+  while (p < 0){ p += 1; lap--; }
   a.progress = p;
   a.lap = lap;
   a.baseSpeed = Math.max(32, Math.min(58, Math.abs(player.speed) + 4 + Math.random()*4));
@@ -2438,28 +2526,23 @@ function placeAIAhead(){
   a.bump = 0;
   a.phase = Math.random()*Math.PI*2;
   a.offset = racingLineOffset(Math.floor(a.progress*(N-1)));
-  aiPassed = false;
   a.destroyed = false;
   a.mesh.visible = true;
   placeAtProgress(a, a.progress, a.offset);
 }
 
+function resetAICars(){
+  aiCars.forEach((a, i) => {
+    if (a.shot){ a.destroyed = true; a.mesh.visible = false; return; }
+    placeAICar(a, 0.04 + (i/AI_CAR_COUNT)*0.9);
+  });
+}
+
 function updateAIRival(dt){
-  const a = aiCars[0];
-  if (!a) return;
-  if (a.destroyed){
-    a.respawnTimer -= dt;
-    if (a.respawnTimer > 0) return;
-    a.destroyed = false;
-    placeAIAhead();
-    return;
+  for (const a of aiCars){
+    if (a.destroyed) continue;
+    updateAI(a, dt);
   }
-  updateAI(a, dt);
-  const behind = (playerDist() - ((a.lap||0) + a.progress)) * totalLen;
-  if (behind > 0 && !aiPassed) aiPassed = true;
-  // recycle when the rival drops behind you, or when it has drifted so far
-  // ahead that it is out of sight (e.g. through a long slow section)
-  if ((aiPassed && behind > AI_OUT_OF_VIEW) || -behind > AI_MAX_AHEAD) placeAIAhead();
 }
 let countdownTime = 0;
 let lastCount = null;
@@ -2538,13 +2621,16 @@ function restart(){
   portalPrevSd = null;
   player.progress = 0.005; player.prevProgress=0.005; player.speed=0; player.targetSpeed=0; player.yaw=0; player.moveYaw=0; player.slip=0; player.driftAmount=0; player.steerAngle=0; player.lap=0; player.lapDist=0; player.dir=1; player.finished=false; player.finishTime=0; player.curIdx=undefined; player.edge=0; player.onWhiteLine=false; player.bridgeTilt=0; player.airTime=0; player.airDuration=0; player.hop=0; player.gliding=false; player.glide=0; player.glideY=0; player.glideBase=0; player.glideArmed=false; player.bank=0; player.flightPitch=0; player.wingT=0; player.dead=false; player.mesh.visible=true;
   placeAtProgress(player, 0.005, 0);
-  placeAIAhead();
+  resetTally();
+  resetAICars();
   aiBumpCooldown = 0;
   bumpShake = 0;
   bridgeApexPrev = false;
   nightDist = 0;
   nightCompleted = false;
+  dayCompleted = false;
   nightCov.fill(0); nightCovCount = 0; nightCovLast = -1;
+  dayCov.fill(0); dayCovCount = 0; dayCovLast = -1;
   bestLap = 0; lapStartTime = 0; racePosition = 1;
   driftScore = 0; driftChain = 0; driftTime = 0; driftCombo = 1;
   boostFlash = 0; boostTime = 0; manualBoostTime = 0; manualBoostCooldown = 0;
@@ -2655,36 +2741,21 @@ function drawMinimap(){
     for (let i=f.from;i<=f.to;i++){ const m = toM(samples[((i%N)+N)%N].p); if (i===f.from) mctx.moveTo(m.x,m.y); else mctx.lineTo(m.x,m.y); }
     mctx.stroke();
   });
-  // completed portion fills in green in the direction the car is travelling
-  // Day: green fills from the start/finish line as the race progresses.
-  // Night: no green; the sections of night road you have driven (on the road) are blue.
-  const done = inNight ? 0 : Math.max(0, Math.min(1, playerDist() / totalLaps));
-  const progDir = inNight ? nightDir : player.dir;
-  const progBase = inNight ? portalIdx : 0;
-  if (done > 0){
-    const steps = Math.max(1, Math.ceil((samples.length-1)*done));
-    mctx.strokeStyle = inNight ? '#2f6bff' : '#22dd55'; mctx.lineWidth=4;
-    mctx.beginPath();
-    for (let k=0;k<=steps;k++){
-      const i = (((progBase + progDir*k) % N) + N) % N;
-      const m=toM(samples[i].p); if(k===0) mctx.moveTo(m.x,m.y); else mctx.lineTo(m.x,m.y);
-    }
-    mctx.stroke();
-    mctx.strokeStyle = inNight ? '#a9c8ff' : '#aaffbf'; mctx.lineWidth=1.5; mctx.stroke();
-  }
-  if (inNight){
-    const M = nightCov.length;
+  // Driven sections are coloured in place: day = green, night = blue.
+  {
+    const cov = inNight ? nightCov : dayCov;
+    const M = cov.length;
     const covPath = new Path2D();
     let pen = false;
     for (let k = 0; k <= M; k++){
       const i = k % M;
-      if (nightCov[i]){
+      if (cov[i]){
         const m = toM(samples[i].p);
         if (!pen){ covPath.moveTo(m.x, m.y); pen = true; } else covPath.lineTo(m.x, m.y);
       } else pen = false;
     }
-    mctx.strokeStyle = '#2f6bff'; mctx.lineWidth = 4; mctx.stroke(covPath);
-    mctx.strokeStyle = '#a9c8ff'; mctx.lineWidth = 1.5; mctx.stroke(covPath);
+    mctx.strokeStyle = inNight ? '#2f6bff' : '#22dd55'; mctx.lineWidth = 4; mctx.stroke(covPath);
+    mctx.strokeStyle = inNight ? '#a9c8ff' : '#aaffbf'; mctx.lineWidth = 1.5; mctx.stroke(covPath);
   }
   // start/finish line
   const start = toM(samples[0].p);
@@ -2725,9 +2796,23 @@ function updateHUD(){
   document.getElementById('pos').textContent = 'POS ' + racePosition + '/' + (aiCars.length+1);
   document.getElementById('best').textContent = 'BEST ' + (bestLap ? bestLap.toFixed(3) : '--');
   document.getElementById('drift').textContent = 'DRIFT ' + driftScore + (driftChain > 0 ? ' +' + Math.round(driftChain) + ' x' + driftCombo : '');
+  const nightPct = Math.min(100, Math.round(nightCovCount / nightCov.length * 100));
+  const dayPct = dayCompleted ? 100 : Math.min(100, Math.round(dayCovCount / dayCov.length * 100));
+  const tCars = document.getElementById('tallyCars');
+  if (tCars){
+    tCars.textContent = 'CARS SHOT ' + carsShot + '/' + FINISH_CAR_SHOTS;
+    tCars.classList.toggle('done', carsShot >= FINISH_CAR_SHOTS);
+    document.getElementById('tallyReindeer').textContent = 'REINDEER SHOT ' + reindeersShot + '/' + FINISH_REINDEER_SHOTS;
+    document.getElementById('tallyReindeer').classList.toggle('done', reindeersShot >= FINISH_REINDEER_SHOTS);
+    document.getElementById('tallyStar').textContent = 'XMAS STAR: ' + (starShot ? 'HIT' : 'NO');
+    document.getElementById('tallyStar').classList.toggle('done', starShot);
+    document.getElementById('tallyDay').textContent = 'DAY CIRCUIT: ' + (dayCompleted ? 'DONE' : dayPct + '%');
+    document.getElementById('tallyDay').classList.toggle('done', dayCompleted);
+    document.getElementById('tallyNight').textContent = 'NIGHT CIRCUIT: ' + (nightCompleted ? 'DONE' : nightPct + '%');
+    document.getElementById('tallyNight').classList.toggle('done', nightCompleted);
+  }
   const obj = document.getElementById('objective');
   if (obj){
-    const nightPct = Math.min(100, Math.round(nightCovCount / nightCov.length * 100));
     obj.textContent = nightCompleted ? 'NIGHT LAP: COMPLETE'
       : inNight ? 'NIGHT LAP: ' + nightPct + '%'
       : (nightPct > 0 ? 'NIGHT LAP: ' + nightPct + '% (CYAN RING)' : 'NIGHT LAP: REQUIRED (CYAN RING)');
@@ -2955,11 +3040,14 @@ const TREE_CENTRE = (()=>{
 })();
 
 const nightTree = new THREE.Group();
+const starWorldPos = new THREE.Vector3();
+let starHitRadius = 4.5;
 {
-  // shrink a little if the infield is tight, so the branches never touch the road
-  const treeScale = Math.max(0.55, Math.min(1, (TREE_CENTRE.clearance - TRACK_HALF - 3)/14));
+  // scale the tree so its top (and star) sits at 50 m above the ground
+  const treeScale = (50 + 0.08) / 34;
   nightTree.position.set(TREE_CENTRE.x, -0.08, TREE_CENTRE.z);
   nightTree.scale.setScalar(treeScale);
+  starHitRadius = 4.2 * treeScale;
 
   const trunk = new THREE.Mesh(
     new THREE.CylinderGeometry(1.0, 1.5, 9, 8),
@@ -3041,9 +3129,9 @@ const nightTree = new THREE.Group();
   starShape.closePath();
   const starGeo = new THREE.ExtrudeGeometry(starShape, { depth:0.7, bevelEnabled:false });
   starGeo.center();
-  const starMat = new THREE.MeshBasicMaterial({ color:0xb3aa7b, fog:false });
+  starMeshMat = new THREE.MeshBasicMaterial({ color:STAR_GOLD.mesh, fog:false });
   for (const rot of [0, Math.PI/2]){
-    const m = new THREE.Mesh(starGeo, starMat);
+    const m = new THREE.Mesh(starGeo, starMeshMat);
     m.position.y = topY;
     m.rotation.y = rot;
     nightTree.add(m);
@@ -3059,27 +3147,31 @@ const nightTree = new THREE.Group();
   grd.addColorStop(1,'rgba(255,190,60,0)');
   gx.fillStyle = grd; gx.fillRect(0,0,128,128);
   const glowTex = new THREE.CanvasTexture(glowCv);
-  const glowMat = new THREE.SpriteMaterial({
-    map:glowTex, color:0xfff0b0, transparent:true, opacity:0.5,
+  starGlowMat = new THREE.SpriteMaterial({
+    map:glowTex, color:STAR_GOLD.glow, transparent:true, opacity:0.5,
     blending:THREE.AdditiveBlending, depthWrite:false, fog:false
   });
-  const glow = new THREE.Sprite(glowMat);
+  const glow = new THREE.Sprite(starGlowMat);
   glow.position.y = topY;
   glow.scale.setScalar(26);
   nightTree.add(glow);
-  const haloMat = new THREE.SpriteMaterial({
-    map:glowTex, color:0xffcf6a, transparent:true, opacity:0.175,
+  starHaloMat = new THREE.SpriteMaterial({
+    map:glowTex, color:STAR_GOLD.halo, transparent:true, opacity:0.175,
     blending:THREE.AdditiveBlending, depthWrite:false, fog:false
   });
-  const halo = new THREE.Sprite(haloMat);
+  const halo = new THREE.Sprite(starHaloMat);
   halo.position.y = topY;
   halo.scale.setScalar(64);
   nightTree.add(halo);
 
   // warm pool of light from the star over the tree
-  const treeLight = new THREE.PointLight(0xffd88a, 1.3, 140, 0);
-  treeLight.position.y = topY;
-  nightTree.add(treeLight);
+  starLight = new THREE.PointLight(STAR_GOLD.light, 1.3, 140, 0);
+  starLight.position.y = topY;
+  nightTree.add(starLight);
+
+  nightTree.updateMatrixWorld(true);
+  starWorldPos.set(0, topY, 0);
+  nightTree.localToWorld(starWorldPos);
 
   nightScene.add(nightTree);
 
@@ -3530,8 +3622,7 @@ buildPortal(scene);
 buildPortal(nightScene);
 
 // ---------- Night circuit: ghostly reindeer (instead of the rival car) ----------
-const REINDEER_COUNT = 8;
-const REINDEER_RESPAWN = 8;        // seconds before a shot reindeer reappears ahead
+const REINDEER_COUNT = 16;
 const REINDEER_SLOWDOWN = 0.8;     // hitting one leaves you with 80% of your speed
 const reindeer = [];
 const ghostMat = new THREE.MeshBasicMaterial({ color:0xbfe6ff, transparent:true, opacity:0.5, blending:THREE.AdditiveBlending, depthWrite:false });
@@ -3569,7 +3660,7 @@ for (let i = 0; i < REINDEER_COUNT; i++){
   const mesh = makeReindeer();
   mesh.visible = false;
   nightScene.add(mesh);
-  reindeer.push({ mesh, progress:0, speed:26, offset:0, phase:0, alive:false, respawn:0, hitCooldown:0 });
+  reindeer.push({ mesh, progress:0, speed:26, offset:0, phase:0, alive:false, respawn:0, hitCooldown:0, shot:false });
 }
 function placeReindeer(r, ahead){
   r.progress = (player.progress + ahead) % 1;
@@ -3580,15 +3671,14 @@ function placeReindeer(r, ahead){
   r.mesh.visible = true;
 }
 function resetReindeer(){
-  reindeer.forEach((r, i) => placeReindeer(r, 0.04 + (i/REINDEER_COUNT)*0.9));
+  reindeer.forEach((r, i) => {
+    if (r.shot){ r.alive = false; r.mesh.visible = false; return; }
+    placeReindeer(r, 0.04 + (i/REINDEER_COUNT)*0.9);
+  });
 }
 function updateReindeer(dt){
   for (const r of reindeer){
-    if (!r.alive){
-      r.respawn -= dt;
-      if (r.respawn <= 0) placeReindeer(r, 150/totalLen);
-      continue;
-    }
+    if (!r.alive) continue;
     r.hitCooldown = Math.max(0, r.hitCooldown - dt);
     r.progress += r.speed*dt/totalLen;
     if (r.progress >= 1) r.progress -= 1;
@@ -3712,7 +3802,7 @@ function nightLapUpdate(prog){
     lapStartTime = raceTime;
     player.lap++;
     player.lapDist += player.lapDist > 0 ? -1 : 1;
-    if (player.lap >= totalLaps){ player.finished = true; player.finishTime = raceTime; }
+    nightCompleted = true;
   }
   player.prevProgress = prog;
   player.progress = prog;
@@ -3789,9 +3879,9 @@ function exitNight(){
   nightScene.remove(playerRoot);
   scene.add(playerRoot);
   resetBullets(scene);
-  // The day-side rival keeps driving while you are on the night circuit, so it
-  // can be miles away when you come back. Put a fresh one just ahead of you.
-  placeAIAhead();
+  // The day-side rivals keep driving while you are on the night circuit, so they
+  // can be miles away when you come back. Put a fresh grid spread ahead of you.
+  resetAICars();
 }
 
 // Passing through the ring swaps day <-> night. Driving round it changes nothing.
