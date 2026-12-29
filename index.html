@@ -2109,13 +2109,29 @@ function updatePlayer(dt){
   // Night-only glide: DOWN after a 300 km/h bridge take-off starts it and climbs.
   // Once in flight, UP dives and lands, DOWN climbs, and with neither the car holds altitude.
   if (!player.gliding && inNight && down && player.glideArmed && player.airTime > 0){
-    player.gliding = true;
-    // freeze the current world height: the glide is then measured against the
-    // sky, not against whatever the road below happens to be doing
-    player.glideY = player.mesh.position.y;
+    // Take-off is only allowed on the downward side of the bridge (past the
+    // apex), and only once the hop has lifted the car clear of that deck.
     const bd0 = bridgeDeckAt(player.mesh.position.x, player.mesh.position.z);
-    if (bd0 >= 0) player.glideY = Math.max(player.glideY, samples[bd0].p.y + 1.1);  // clear the deck on take-off
-    player.glideBase = elevationAt(player.mesh.position, player.curIdx || 0);
+    let takeoffOk = false;
+    if (bd0 >= 0){
+      for (const c of crossings){
+        if (cdist(bd0, c.iu) > CROSS_R) continue;
+        let kNow = (bd0 - c.iu + N) % N;
+        if (kNow > N/2) kNow -= N;
+        if (kNow <= 0) continue;                 // upward side or apex: no take-off
+        let topAhead = samples[bd0].p.y;
+        for (let k=kNow; k<=CROSS_R; k++)
+          topAhead = Math.max(topAhead, samples[(c.iu+k+N)%N].p.y);
+        if (player.mesh.position.y > topAhead + 1.2) takeoffOk = true;
+      }
+    }
+    if (takeoffOk){
+      player.gliding = true;
+      // freeze the current world height: the glide is then measured against the
+      // sky, not against whatever the road below happens to be doing
+      player.glideY = player.mesh.position.y;
+      player.glideBase = elevationAt(player.mesh.position, player.curIdx || 0);
+    }
   }
   if (player.gliding) player.airTime = Math.max(player.airTime, 0.05);   // stay airborne
   gasOn = up; brakeOn = down;
