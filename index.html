@@ -125,11 +125,10 @@
     <span class="k">LEFT / RIGHT</span> &mdash; steer<br>
     <span class="k">UP / DOWN</span> &mdash; adjust target speed (reverse at 0)<br>
     <span class="k">SHIFT</span> &mdash; drift (build score)<br>
-    <span class="k">SPACE</span> &mdash; shoot bullets (explode rival)<br>
+    <span class="k">SPACE</span> &mdash; tap: shoot bullet; press &amp; hold 0.5s: continuous green beam &plusmn;30&deg; (destroys rivals it hits, turning them to green dust)<br>
     <span class="k">CYAN PADS</span> &mdash; speed boost<br>
     <span class="k">CYAN RING</span> &mdash; drive through it to enter the night circuit. A full night lap is required before you can finish.<br>
     <span class="k">\</span> &mdash; burst boost +20% for 2s (3s cooldown)<br>
-    <span class="k">W</span> &mdash; cycle weather<br>
     <span class="k">ESC</span> &mdash; close this panel<br>
     <span class="k">RESET button</span> &mdash; restart the race<br>
     <br>To win: complete both day and night circuits, shoot 8 rival cars and 8 reindeer, and shoot the Xmas star.
@@ -145,7 +144,7 @@
     FINISH CRITERIA: COMPLETE DAY AND NIGHT CIRCUITS<br>
     SHOOT 8 RIVAL CARS, 8 REINDEER AND THE XMAS STAR
   </div>
-  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = shoot<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
+  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift<br>SPACE = tap: bullet / press &amp; hold 0.5s: continuous green beam (&plusmn;30&deg;)<br>\ = turbo<br><span style="color:#3f6fc9">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
   <div id="carPick">
     <div id="carChoices">
       <button class="carChoice selected" data-car="racer">RACER</button>
@@ -2041,18 +2040,24 @@ function crashPlayer(){
 // ---------- Input ----------
 const keys = {};
 let gasOn = false, brakeOn = false;
+const SPACE_HOLD_DELAY = 0.5;
+let spaceDown = false, spaceHoldTime = 0;
 const steerSensitivity = 0.4;
 window.addEventListener('keydown', e=>{
   const k = e.key.toLowerCase();
   keys[k]=true;
-  if (k==='w'){ weather = (weather+1)%4; applyEnvironment(); }
   if (k==='\\' && !e.repeat){ triggerManualBoost(); e.preventDefault(); }
-  if (e.code === 'Space'){ if (!e.repeat) shootBullet(); e.preventDefault(); }
+  if (e.code === 'Space'){ if (!e.repeat){ spaceDown = true; spaceHoldTime = 0; } e.preventDefault(); }
   if (k==='escape'){ closeHelp(); }
   if (['arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
 });
 window.addEventListener('keyup', e=>{
-  keys[e.key.toLowerCase()]=false;
+  const k = e.key.toLowerCase();
+  keys[k]=false;
+  if (e.code === 'Space' && spaceDown){
+    spaceDown = false;
+    if (spaceHoldTime < SPACE_HOLD_DELAY) shootBullet();
+  }
 });
 
 // ---------- Physics ----------
@@ -2185,7 +2190,7 @@ function updatePlayer(dt){
   // extra low-speed authority makes a U-turn possible inside the road width
   const turnBoost = 1 + 6*Math.max(0, 1 - Math.abs(player.speed)/20);
   const baseTurn = TURN_SPEED * speedFactor * (player.speed>=0?1:-1) * grip * steerSensitivity * turnBoost;
-  const pathTurn = baseTurn * (1 + 0.75*da);
+  const pathTurn = baseTurn * (1 + 0.75*da + 0.28*(1 - da));   // slightly sharper normal steering
   player.moveYaw += pathTurn * player.steerAngle * dt;
 
   // the body always faces the travel direction plus the slip angle: releasing
@@ -2694,6 +2699,9 @@ function restart(){
   resetSmoke();
   resetSplashes();
   resetBullets();
+  resetRays();
+  resetDust();
+  spaceDown = false; spaceHoldTime = 0;
   // put the camera behind the car before the countdown starts
   camAnchor.copy(player.mesh.position);
   camFwd.set(Math.sin(player.yaw),0,Math.cos(player.yaw));
@@ -3896,6 +3904,170 @@ function updateNightSnow(dt){
   nightSnow.geometry.attributes.position.needsUpdate = true;
 }
 
+// ---------- SPACE hold: continuous green fan (±30°) & green dust ----------
+const RAY_RANGE = 80;
+const RAY_ANGLE = Math.PI/6;        // ±30 degrees from direction of travel
+const RAY_START = 1.5;              // beam starts just ahead of the car centre
+const RAY_SEG = 32;
+const rayFanGeo = new THREE.BufferGeometry();
+{
+  const pos = [0, 0, 0], col = [0.55, 1.0, 0.65];
+  for (let i=0;i<=RAY_SEG;i++){
+    const a = -RAY_ANGLE + (2*RAY_ANGLE)*i/RAY_SEG;
+    pos.push(Math.sin(a)*RAY_RANGE, 0, Math.cos(a)*RAY_RANGE);
+    col.push(0.14, 0.8, 0.33);
+  }
+  const idx = [];
+  for (let i=1;i<=RAY_SEG;i++) idx.push(0, i, i+1);
+  rayFanGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  rayFanGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  rayFanGeo.setIndex(idx);
+}
+const rayMat = new THREE.MeshBasicMaterial({ vertexColors:true, transparent:true, opacity:0.42, side:THREE.DoubleSide, blending:THREE.AdditiveBlending, depthWrite:false });
+function makeRayGroup(){
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(rayFanGeo, rayMat));
+  g.visible = false;
+  return g;
+}
+const dayRays = makeRayGroup(), nightRays = makeRayGroup();
+scene.add(dayRays);
+nightScene.add(nightRays);
+function resetRays(){
+  dayRays.visible = false;
+  nightRays.visible = false;
+}
+
+// green dust particle pool (shared geometry drawn in both worlds)
+const DUST_MAX = 480;
+const dustGeo = new THREE.BufferGeometry();
+const dustPos = new Float32Array(DUST_MAX*3);
+const dustVel = new Float32Array(DUST_MAX*3);
+const dustLife = new Float32Array(DUST_MAX);
+for (let i=0;i<DUST_MAX;i++) dustPos[i*3+1] = -1000;
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos,3));
+const dustMat = new THREE.PointsMaterial({ color:0x58ff8a, size:0.32, transparent:true, opacity:0.9, depthWrite:false, sizeAttenuation:true });
+const dustDay = new THREE.Points(dustGeo, dustMat); dustDay.frustumCulled = false; scene.add(dustDay);
+const dustNight = new THREE.Points(dustGeo, dustMat); dustNight.frustumCulled = false; nightScene.add(dustNight);
+let dustCursor = 0;
+function resetDust(){
+  for (let i=0;i<DUST_MAX;i++){ dustLife[i] = 0; dustPos[i*3+1] = -1000; }
+  dustGeo.attributes.position.needsUpdate = true;
+}
+function spawnGreenDust(center){
+  for (let k=0;k<64;k++){
+    const i = dustCursor++ % DUST_MAX;
+    const a = Math.random()*Math.PI*2, sp = 2.5 + Math.random()*10;
+    dustPos[i*3]   = center.x + (Math.random()-0.5)*2.2;
+    dustPos[i*3+1] = center.y - 0.6 + Math.random()*2.2;
+    dustPos[i*3+2] = center.z + (Math.random()-0.5)*2.2;
+    dustVel[i*3]   = Math.cos(a)*sp;
+    dustVel[i*3+1] = 1.0 + Math.random()*4.5;
+    dustVel[i*3+2] = Math.sin(a)*sp;
+    dustLife[i] = 0.45 + Math.random()*0.55;
+  }
+}
+function updateDust(dt){
+  for (let i=0;i<DUST_MAX;i++){
+    if (dustLife[i] <= 0) continue;
+    dustLife[i] -= dt;
+    if (dustLife[i] <= 0){ dustPos[i*3+1] = -1000; continue; }
+    dustVel[i*3+1] -= 7*dt;
+    dustVel[i*3]   *= Math.max(0, 1 - 1.6*dt);
+    dustVel[i*3+2] *= Math.max(0, 1 - 1.6*dt);
+    dustPos[i*3]   += dustVel[i*3]*dt;
+    dustPos[i*3+1] += dustVel[i*3+1]*dt;
+    dustPos[i*3+2] += dustVel[i*3+2]*dt;
+  }
+  dustGeo.attributes.position.needsUpdate = true;
+}
+let lastZapTime = -1;
+function zapSound(){
+  if (!audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const t = audioCtx.currentTime;
+  if (t - lastZapTime < 0.04) return;
+  lastZapTime = t;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(1800, t);
+  o.frequency.exponentialRampToValueAtTime(140, t + 0.14);
+  g.gain.setValueAtTime(0.22, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  o.connect(g).connect(masterGain);
+  o.start(t); o.stop(t + 0.17);
+  const len = Math.floor(audioCtx.sampleRate * 0.09);
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i=0;i<len;i++) d[i] = (Math.random()*2 - 1) * (1 - i/len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const hp = audioCtx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1800;
+  const ng = audioCtx.createGain(); ng.gain.value = 0.3;
+  src.connect(hp).connect(ng).connect(masterGain);
+  src.start(t);
+}
+function rayFanHit(px, py, pz, ox, oy, oz, yaw, r){
+  if (Math.abs(py - oy) > Math.max(2.4, r)) return false;
+  const dx = px - ox, dz = pz - oz;
+  const dist = Math.hypot(dx, dz);
+  if (dist > RAY_RANGE + r) return false;
+  const fwd = dx*Math.sin(yaw) + dz*Math.cos(yaw);
+  if (fwd < -r) return false;
+  if (dist <= r) return true;
+  const lat = dx*Math.cos(yaw) - dz*Math.sin(yaw);
+  const ang = Math.atan2(lat, fwd);
+  return Math.abs(ang) <= RAY_ANGLE + Math.asin(Math.min(1, r/dist));
+}
+function updateRayWeapon(dt){
+  const racing = state === 'racing' && !paused && !player.finished && !player.dead;
+  if (spaceDown && keys[' '] && racing) spaceHoldTime += dt;
+  const firing = racing && spaceDown && !!keys[' '] && spaceHoldTime >= SPACE_HOLD_DELAY;
+  dayRays.visible = firing && !inNight;
+  nightRays.visible = firing && inNight;
+  if (firing){
+    const pp = player.mesh.position;
+    const yaw = player.moveYaw + (player.speed < 0 ? Math.PI : 0);
+    const ox = pp.x + Math.sin(yaw)*RAY_START;
+    const oy = pp.y + 0.9;
+    const oz = pp.z + Math.cos(yaw)*RAY_START;
+    const g = inNight ? nightRays : dayRays;
+    g.position.set(ox, oy, oz);
+    g.rotation.y = yaw;
+    if (inNight){
+      for (const r of reindeer){
+        if (!r.alive) continue;
+        const c = r.mesh.position;
+        if (rayFanHit(c.x, c.y + 1.8, c.z, ox, oy, oz, yaw, 2.8)){
+          r.alive = false; r.mesh.visible = false;
+          reindeersShot++;
+          spawnGreenDust(new THREE.Vector3(c.x, c.y + 1.2, c.z));
+          zapSound();
+        }
+      }
+      if (!starShot && rayFanHit(starWorldPos.x, starWorldPos.y, starWorldPos.z, ox, oy, oz, yaw, Math.max(starHitRadius, 2.8))){
+        starShot = true;
+        setStarShotVisual(true);
+        spawnGreenDust(starWorldPos.clone());
+        zapSound();
+      }
+    } else {
+      for (const a2 of aiCars){
+        if (!a2.mesh.visible || a2.destroyed) continue;
+        const c = a2.mesh.position;
+        if (rayFanHit(c.x, c.y + 0.8, c.z, ox, oy, oz, yaw, 3.0)){
+          a2.destroyed = true;
+          carsShot++;
+          a2.mesh.visible = false;
+          spawnGreenDust(new THREE.Vector3(c.x, c.y + 0.8, c.z));
+          zapSound();
+        }
+      }
+    }
+  }
+  updateDust(dt);
+}
+
 function showFlash(text){
   const msg = document.getElementById('msg');
   msg.className = '';
@@ -3923,6 +4095,8 @@ function enterNight(){
   scene.remove(playerRoot);
   nightScene.add(playerRoot);
   resetBullets(nightScene);
+  resetRays();
+  resetDust();
   resetReindeer();
 }
 
@@ -3935,6 +4109,8 @@ function exitNight(){
   nightScene.remove(playerRoot);
   scene.add(playerRoot);
   resetBullets(scene);
+  resetRays();
+  resetDust();
   // The day-side rivals keep driving while you are on the night circuit, so they
   // can be miles away when you come back. Put a fresh grid spread ahead of you.
   resetAICars();
@@ -4044,6 +4220,7 @@ function loop(now){
       }
     }
   }
+  updateRayWeapon(dt);
   if (player.curIdx !== undefined) curSky.lerp(sampleSky[player.curIdx % N], Math.min(1, dt*1.5));
   tunnelDark += ((player.curIdx !== undefined && tunnelOf[player.curIdx % N] >= 0 ? 1 : 0) - tunnelDark) * Math.min(1, dt*4);
   if (waterTex) waterTex.offset.y += dt*0.03;
