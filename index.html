@@ -26,7 +26,9 @@
   #tally .trow { white-space:nowrap; }
   #tally .trow.done { color:#33ff66; }
   #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,0.85); color:#aaa; z-index:10; text-align:center; gap:10px; padding:8px 12px; overflow-y:auto; }
-  #overlay > * { margin:0; }
+  #overlay > *, #titleMain > *, #titleCenter > * { margin:0; }
+  #titleMain { display:flex; align-items:center; justify-content:center; gap:101px; max-width:100%; }
+  #titleCenter { display:flex; flex-direction:column; align-items:center; gap:10px; }
   #overlay h1 { font-size:min(52px, 6vw); letter-spacing:3px; white-space:nowrap; flex:0 0 auto; margin-bottom:-10px;
     background:linear-gradient(180deg, #fff7c2 0%, #ffd94a 28%, #ffae00 50%, #ff5a00 68%, #d61a00 100%);
     -webkit-background-clip:text; background-clip:text; color:transparent;
@@ -47,6 +49,13 @@
   #overlay .carChoice.selected { background:#aaa; color:#000; }
   #overlay .carChoice.selected:hover { background:#bbb; }
   #credit { font-size:10px; color:#aaa; margin-top:0; }
+  #topTimes { flex:0 0 auto; width:328px; font-family:'Courier New', Courier, monospace; font-size:14px; line-height:1.35; color:#ffbf00; text-align:left; padding:10px 6px; background:rgba(0,0,0,0.55); border:1px solid rgba(255,191,0,0.35); }
+  #topTimes .tt-head { color:#ffbf00; font-weight:bold; letter-spacing:1px; text-align:center; margin-bottom:5px; padding-bottom:5px; border-bottom:1px solid rgba(255,191,0,0.35); font-size:15px; }
+  #topTimes .tt-row { display:grid; grid-template-columns:3.25ch minmax(0,1fr) auto; gap:6px; color:#bfefff; white-space:nowrap; }
+  #topTimes .tt-row .tt-rank { color:#ffbf00; }
+  #topTimes .tt-row .tt-name { color:#fff; overflow:hidden; text-overflow:ellipsis; }
+  #topTimes .tt-row .tt-time { color:#ffbf00; text-align:right; }
+  #topTimes .tt-row.tt-empty { display:block; width:100%; text-align:center; color:#bfefff; }
   #msg { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); color:#aaa; font-size:16px; text-shadow:2px 2px 0 #000; pointer-events:none; z-index:8; display:none; }
   #msg.countdown { font-size:48px; color:#aaa; }
   #msg.finish { width:94vw; text-align:center; line-height:1.35; text-shadow:none; }
@@ -60,6 +69,18 @@
   #msg.finish .fin-mid { font-size:min(20px, 2.4vw); margin-bottom:10px; letter-spacing:1px; white-space:nowrap; }
   #msg.finish .fin-time { font-size:min(52px, 6vw); letter-spacing:3px; filter:drop-shadow(0 0 16px rgba(255,150,0,0.95)) drop-shadow(4px 4px 0 #6a0000); white-space:nowrap; }
   #msg.finish .fin-unit { font-size:0.44em; display:inline-block; width:0; overflow:visible; white-space:nowrap; position:relative; left:0.35em; }
+  #msg.finish .fin-lb { pointer-events:auto; margin-top:10px; font-family:'Courier New', Courier, monospace; }
+  #msg.finish .fin-lbrow { display:flex; justify-content:center; align-items:center; gap:8px; }
+  #msg.finish #lbName { font-family:inherit; font-size:14px; padding:6px 8px; width:150px; background:#111; color:#fff; border:2px solid #ffbf00; outline:none; text-transform:uppercase; }
+  #msg.finish #lbName::placeholder { color:#666; }
+  #msg.finish #lbSave { font-family:inherit; font-size:14px; padding:6px 12px; background:#ff3333; color:#000; border:2px solid #ffbf00; cursor:pointer; }
+  #msg.finish #lbSave:hover { background:#ff6666; }
+  #msg.finish #lbStatus { min-height:16px; margin-top:4px; font-size:12px; color:#33ff66; letter-spacing:1px; }
+  #msg.finish #finLb { margin-top:6px; font-size:14px; line-height:1.55; color:#fff; }
+  #msg.finish #finLb .lbrow { display:flex; justify-content:center; gap:12px; white-space:nowrap; }
+  #msg.finish #finLb .lbr { color:#ffbf00; width:1.6em; text-align:right; }
+  #msg.finish #finLb .lbn { min-width:110px; text-align:left; }
+  #msg.finish #finLb .lbt { color:#ffbf00; }
   #finishVeil { position:fixed; inset:0; z-index:7; display:none; pointer-events:none;
     background:radial-gradient(circle at 50% 50%, rgba(0,0,0,0.0) 0%, rgba(0,0,0,0.22) 55%, rgba(0,0,0,0.62) 100%); }
   #speedlines { position:fixed; inset:0; z-index:4; pointer-events:none; opacity:0; transition:opacity 0.08s linear;
@@ -141,22 +162,30 @@
 </div>
 <div id="overlay">
   <h1>PIXEL CITY RACER</h1>
-  <div id="startMapWrap">
-    <img id="startMap" src="circuit.png" width="480" height="300" alt="Circuit map">
-    <button id="startBtn">START</button>
-  </div>
-  <div id="winCriteria">
-    FINISH CRITERIA: COMPLETE DAY AND NIGHT CIRCUITS<br>
-    SHOOT 8 RIVAL CARS, 8 REINDEER AND THE XMAS STAR
-  </div>
-  <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"\" = turbo<br>SPACE = bullet (hold = green ray)<br><span style="color:#33ff66">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
-  <div id="carPick">
-    <div id="carChoices">
-      <button class="carChoice selected" data-car="racer">PORSCHE</button>
-      <button class="carChoice" data-car="sleigh">SLEIGH</button>
+  <div id="titleMain">
+    <div id="titleCenter">
+      <div id="startMapWrap">
+        <img id="startMap" src="circuit.png" width="480" height="300" alt="Circuit map">
+        <button id="startBtn">START</button>
+      </div>
+      <div id="winCriteria">
+        FINISH CRITERIA: COMPLETE DAY AND NIGHT CIRCUITS<br>
+        SHOOT 8 RIVAL CARS, 8 REINDEER AND THE XMAS STAR
+      </div>
+      <p>Arrow keys: LEFT/RIGHT steering<br>Arrow keys: UP/DOWN accel/brake<br>SHIFT = drift &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"\" = turbo<br>SPACE = bullet (hold = green ray)<br><span style="color:#33ff66">NIGHT FLIGHT: 300 km/h over bridge, then press DOWN in air<br>DOWN = climb, UP = dive/land; land on tarmac, not bridges</span></p>
+      <div id="carPick">
+        <div id="carChoices">
+          <button class="carChoice selected" data-car="racer">PORSCHE</button>
+          <button class="carChoice" data-car="sleigh">SLEIGH</button>
+        </div>
+      </div>
+      <div id="credit">&copy; 2027 Giles Richardson</div>
+    </div>
+    <div id="topTimes">
+      <div class="tt-head">TOP TIMES</div>
+      <div id="topTimesList"><div class="tt-row tt-empty">LOADING...</div></div>
     </div>
   </div>
-  <div id="credit">&copy; 2027 Giles Richardson</div>
 </div>
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
@@ -4511,16 +4540,7 @@ function loop(now){
       }
       if (player.finished){
         state='finished';
-        const msg = document.getElementById('msg');
-        document.getElementById('finishVeil').style.display='block';
-        msg.className = 'finish';
-        msg.style.display='block';
-        msg.innerHTML =
-          '<div class="fin-sm">CONGRATULATIONS</div>' +
-          '<div class="fin-sm">YOU COMPLETED</div>' +
-          '<div class="fin-big">PIXEL CITY RACER</div>' +
-          '<div class="fin-mid">in a time of</div>' +
-          '<div class="fin-time">' + player.finishTime.toFixed(1) + '<span class="fin-unit">SEC</span></div>';
+        showFinishScreen();
       }
     }
   }
@@ -4564,6 +4584,100 @@ refreshLapUI();
 applyEnvironment();
 warmUpShaders();
 requestAnimationFrame(loop);
+
+// ---------- Shared top times (Supabase leaderboard) ----------
+const LB_API = 'https://obnujodycxoycagtjfpw.supabase.co/rest/v1';
+const LB_KEY = 'sb_publishable_lwx9DAPnm6W898cRHh2T1A_JgB2Hqep';
+const LB_HEADERS = { apikey: LB_KEY, Authorization: 'Bearer ' + LB_KEY };
+let lbScores = [], lbSubmitted = false;
+function escHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fetchTopTimes(){
+  return fetch(LB_API + '/scores?select=name,time_cs&order=time_cs.asc&limit=20', { headers: LB_HEADERS })
+    .then(r=>r.ok ? r.json() : [])
+    .then(rows=>{
+      lbScores = (Array.isArray(rows) ? rows : [])
+        .map(x=>({ name:String(x.name || '???'), cs:parseInt(x.time_cs, 10) || 0 }))
+        .filter(x=>x.cs > 0)
+        .sort((a,b)=>a.cs - b.cs);
+      renderTopTimes();
+      renderFinishTimes();
+      return lbScores;
+    })
+    .catch(()=>lbScores);
+}
+function renderTopTimes(){
+  const el = document.getElementById('topTimesList');
+  if (!el) return;
+  el.innerHTML = lbScores.length
+    ? lbScores.slice(0, 20).map((s,i)=>
+        '<div class="tt-row"><span class="tt-rank">' + (i+1) + '.</span><span class="tt-name">' + escHtml(s.name) + '</span><span class="tt-time">' + (s.cs/100).toFixed(1) + ' SEC</span></div>'
+      ).join('')
+    : '<div class="tt-row tt-empty">NO TIMES YET</div>';
+}
+function renderFinishTimes(){
+  const el = document.getElementById('finLb');
+  if (!el) return;
+  el.innerHTML = lbScores.length
+    ? lbScores.slice(0, 10).map((s,i)=>
+        '<div class="lbrow"><span class="lbr">' + (i+1) + '.</span><span class="lbt">' + (s.cs/100).toFixed(1) + ' SEC</span><span class="lbn">' + escHtml(s.name) + '</span></div>'
+      ).join('')
+    : '<div class="lbrow">NO TIMES YET</div>';
+}
+function showFinishScreen(){
+  const msg = document.getElementById('msg');
+  document.getElementById('finishVeil').style.display = 'block';
+  msg.className = 'finish';
+  msg.style.display = 'block';
+  msg.innerHTML =
+    '<div class="fin-sm">CONGRATULATIONS</div>' +
+    '<div class="fin-sm">YOU COMPLETED</div>' +
+    '<div class="fin-big">PIXEL CITY RACER</div>' +
+    '<div class="fin-mid">in a time of</div>' +
+    '<div class="fin-time">' + player.finishTime.toFixed(1) + '<span class="fin-unit">SEC</span></div>' +
+    '<div class="fin-lb">' +
+      '<div class="fin-lbrow"><input id="lbName" maxlength="12" placeholder="YOUR NAME" autocomplete="off"><button id="lbSave">SAVE SCORE</button></div>' +
+      '<div id="lbStatus"></div>' +
+      '<div id="finLb"></div>' +
+    '</div>';
+  lbSubmitted = false;
+  renderFinishTimes();
+  fetchTopTimes();
+  const inp = document.getElementById('lbName');
+  const btn = document.getElementById('lbSave');
+  const status = document.getElementById('lbStatus');
+  const submit = ()=>{
+    if (lbSubmitted) return;
+    const name = (inp.value || '').trim().replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 12);
+    if (!name){ status.textContent = 'ENTER A NAME'; inp.focus(); return; }
+    lbSubmitted = true;
+    btn.disabled = true;
+    status.textContent = 'SAVING...';
+    const cs = Math.round(player.finishTime * 100);
+    fetch(LB_API + '/scores', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }, LB_HEADERS),
+      body: JSON.stringify({ name: name, time_cs: cs })
+    })
+      .then(r=>{
+        if (r.ok){
+          status.textContent = 'SCORE SAVED';
+          fetchTopTimes();
+        } else {
+          lbSubmitted = false; btn.disabled = false;
+          status.textContent = 'SAVE FAILED';
+        }
+      })
+      .catch(()=>{
+        lbSubmitted = false; btn.disabled = false;
+        status.textContent = 'LEADERBOARD UNAVAILABLE';
+      });
+  };
+  btn.addEventListener('click', submit);
+  inp.addEventListener('keydown', e=>{ if (e.key === 'Enter'){ e.preventDefault(); submit(); } });
+}
+fetchTopTimes();
 
 // ---------- Start ----------
 function tryStart(){
